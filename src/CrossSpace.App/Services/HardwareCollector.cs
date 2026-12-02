@@ -57,10 +57,14 @@ public sealed class HardwareCollector : IDisposable
     private List<ProcessUsageItem> _cachedTopList = new();
 
     private double _cachedSsdTempC;
+    private double _cachedAcpiTempC;
+    private DateTime _lastAcpiCheckUtc = DateTime.MinValue;
     private DateTime _lastSlowWmiCheckUtc = DateTime.MinValue;
     private double _cachedBatteryPct = 100;
     private bool _cachedAcOnline = true;
     private double _cachedBatteryRateW;
+
+    public volatile bool IsDashboardVisible = true;
 
     private double _smoothedCpuPowerW = 14.0;
     private double _dxgiTotalVramMb;
@@ -880,11 +884,6 @@ public sealed class HardwareCollector : IDisposable
             Identity.CpuMaxBoostMhz = s.CpuClockMhz;
         s.CoreLoads = _cachedCoreLoads;
 
-        double acpiTempC = ReadAcpiThermalZoneTempC();
-        s.ChassisTempC = acpiTempC;
-        s.CpuTempC = acpiTempC;
-        s.CpuTempSource = "ACPI ThermalZone";
-
         double lhmCpuTemp = 0, lhmCpuPower = 0, lhmSsdTemp = 0;
         double lhmGpuTemp = 0, lhmGpuLoad = 0, lhmGpuClock = 0, lhmGpuPower = 0, lhmGpuVramUsed = 0;
         var lhmFans = new List<(string Name, int Rpm)>();
@@ -912,13 +911,29 @@ public sealed class HardwareCollector : IDisposable
 
         if (lhmCpuTemp > 15 && lhmCpuTemp < 115)
         {
+            if ((DateTime.UtcNow - _lastAcpiCheckUtc).TotalSeconds >= 10)
+            {
+                _lastAcpiCheckUtc = DateTime.UtcNow;
+                _cachedAcpiTempC = ReadAcpiThermalZoneTempC();
+            }
+            s.ChassisTempC = _cachedAcpiTempC;
             s.CpuTempC = Math.Round(lhmCpuTemp, 1);
             s.CpuTempSource = "CPU Die / Package";
         }
-        else if (s.CpuTempC <= 5)
+        else
         {
-            s.CpuTempC = Math.Round(38.0 + s.CpuLoadPct * 0.38, 1);
-            s.CpuTempSource = "Estimated Thermal Model";
+            _lastAcpiCheckUtc = DateTime.UtcNow;
+            double acpiTempC = ReadAcpiThermalZoneTempC();
+            _cachedAcpiTempC = acpiTempC;
+            s.ChassisTempC = acpiTempC;
+            s.CpuTempC = acpiTempC;
+            s.CpuTempSource = "ACPI ThermalZone";
+
+            if (s.CpuTempC <= 5)
+            {
+                s.CpuTempC = Math.Round(38.0 + s.CpuLoadPct * 0.38, 1);
+                s.CpuTempSource = "Estimated Thermal Model";
+            }
         }
 
         if (lhmCpuPower > 0.5 && lhmCpuPower < 350)
@@ -1058,7 +1073,8 @@ public sealed class HardwareCollector : IDisposable
         s.NetSentKbps = netTxKbps;
         s.NetAdapterName = netNicName;
 
-        if ((DateTime.UtcNow - _lastProcCheckUtc).TotalSeconds >= 3)
+        int procIntervalSec = IsDashboardVisible ? 3 : 10;
+        if ((DateTime.UtcNow - _lastProcCheckUtc).TotalSeconds >= procIntervalSec)
         {
             SampleTopProcesses(cpuUtilityScale, wddmSnap.PerPidGpuPct);
         }

@@ -27,8 +27,9 @@ public sealed class DashboardWindow : Window
     private readonly string _webViewCacheDir;
     private readonly Func<bool> _shouldMinimizeToTray;
     private readonly Action _onMinimizedToTray;
+    private readonly Action<bool>? _onVisibilityChanged;
 
-    private readonly MemoryStream?[] _pinnedStreams = new MemoryStream?[48];
+    private readonly MemoryStream?[] _pinnedStreams = new MemoryStream?[12];
     private int _pinCursor;
     private readonly object _pinLock = new();
 
@@ -111,7 +112,8 @@ public sealed class DashboardWindow : Window
         string appBaseDir,
         CrossSpacePaths paths,
         Func<bool> shouldMinimizeToTray,
-        Action onMinimizedToTray)
+        Action onMinimizedToTray,
+        Action<bool>? onVisibilityChanged = null)
     {
         _apiRouter = apiRouter;
         _appBaseDir = appBaseDir;
@@ -121,6 +123,7 @@ public sealed class DashboardWindow : Window
         _webViewCacheDir = paths.WebView2CacheDir;
         _shouldMinimizeToTray = shouldMinimizeToTray;
         _onMinimizedToTray = onMinimizedToTray;
+        _onVisibilityChanged = onVisibilityChanged;
 
         Title = "CrossSpace";
         Width = 1420;
@@ -326,6 +329,17 @@ public sealed class DashboardWindow : Window
         _windowChrome.CornerRadius = isMax ? new CornerRadius(0) : new CornerRadius(14);
         _resizeHostBorder.Padding = isMax ? new Thickness(0) : new Thickness(1);
 
+        if (WindowState == WindowState.Minimized)
+        {
+            _onVisibilityChanged?.Invoke(false);
+            SuspendForBackground(suspendRenderer: false);
+        }
+        else
+        {
+            _onVisibilityChanged?.Invoke(true);
+            ResumeFromBackground();
+        }
+
         try
         {
             var hwnd = new WindowInteropHelper(this).Handle;
@@ -354,7 +368,7 @@ public sealed class DashboardWindow : Window
             Activate();
             Focus();
             Directory.CreateDirectory(_webViewCacheDir);
-            var opts = new CoreWebView2EnvironmentOptions("--disable-background-networking --no-pings --disable-sync");
+            var opts = new CoreWebView2EnvironmentOptions("--disable-background-networking --no-pings --disable-sync --disable-component-update --disable-features=Translate,msEdgeAccountConsistency");
             var env = await CoreWebView2Environment.CreateAsync(null, _webViewCacheDir, opts).ConfigureAwait(true);
             await _webView.EnsureCoreWebView2Async(env).ConfigureAwait(true);
 
@@ -549,6 +563,69 @@ public sealed class DashboardWindow : Window
         });
     }
 
+    public void SuspendForBackground(bool suspendRenderer)
+    {
+        ClearPinnedStreams();
+        if (!IsWebViewReady || _webView.CoreWebView2 == null)
+            return;
+
+        try
+        {
+            _webView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+        }
+        catch { }
+
+        if (suspendRenderer)
+        {
+            _ = TrySuspendSafeAsync();
+        }
+    }
+
+    public void ResumeFromBackground()
+    {
+        _onVisibilityChanged?.Invoke(true);
+        if (!IsWebViewReady || _webView.CoreWebView2 == null)
+            return;
+
+        try
+        {
+            _webView.CoreWebView2.Resume();
+        }
+        catch { }
+
+        try
+        {
+            _webView.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+        }
+        catch { }
+    }
+
+    private async Task TrySuspendSafeAsync()
+    {
+        try
+        {
+            var core = _webView.CoreWebView2;
+            if (core != null)
+            {
+                await core.TrySuspendAsync().ConfigureAwait(true);
+            }
+        }
+        catch { }
+    }
+
+    private void ClearPinnedStreams()
+    {
+        lock (_pinLock)
+        {
+            for (int i = 0; i < _pinnedStreams.Length; i++)
+            {
+                _pinnedStreams[i]?.Dispose();
+                _pinnedStreams[i] = null;
+            }
+            _pinCursor = 0;
+        }
+    }
+
     private MemoryStream CreatePinnedStream(byte[] bytes)
     {
         var ms = new MemoryStream(bytes, writable: false);
@@ -645,6 +722,8 @@ public sealed class DashboardWindow : Window
             e.Cancel = true;
             ShowInTaskbar = false;
             Hide();
+            _onVisibilityChanged?.Invoke(false);
+            SuspendForBackground(suspendRenderer: true);
             _onMinimizedToTray();
             return;
         }

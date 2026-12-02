@@ -285,6 +285,10 @@ public sealed class TrayApplicationContext : IDisposable
         {
             ShowDashboardOnUiThread();
         }
+        else
+        {
+            _collector.IsDashboardVisible = false;
+        }
 
         _sampleTimer = new System.Threading.Timer(_ => SampleTick(), null, _settings.Current.SamplingIntervalMs, _settings.Current.SamplingIntervalMs);
 
@@ -739,8 +743,14 @@ public sealed class TrayApplicationContext : IDisposable
                     _appBaseDir,
                     _paths,
                     () => _settings.Current.MinimizeToTrayOnClose,
-                    OnMinimizedToTray);
-                _window.Closed += (_, _) => _window = null;
+                    OnMinimizedToTray,
+                    visible => _collector.IsDashboardVisible = visible);
+                _collector.IsDashboardVisible = true;
+                _window.Closed += (_, _) =>
+                {
+                    _window = null;
+                    _collector.IsDashboardVisible = false;
+                };
                 app.MainWindow = _window;
                 _window.ShowInTaskbar = true;
                 _window.Show();
@@ -748,6 +758,8 @@ public sealed class TrayApplicationContext : IDisposable
             }
             else
             {
+                _window.ResumeFromBackground();
+                _collector.IsDashboardVisible = true;
                 _window.ShowInTaskbar = true;
                 _window.Show();
                 if (_window.WindowState == System.Windows.WindowState.Minimized)

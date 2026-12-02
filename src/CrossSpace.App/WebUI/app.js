@@ -3773,15 +3773,25 @@
   initBindings();
   pollLive().then(() => refreshDiagnostics());
   setInterval(() => {
-    if (!state.paused) {
+    if (!state.paused && !document.hidden) {
       state.uptimeSec++;
       renderTopBarTimer();
     }
   }, 1000);
-  setInterval(pollLive, 1500);
   setInterval(() => {
-    if (state.activeView === 'overview' || state.activeView === 'diagnostics' || state.activeView === 'stress') {
+    if (!document.hidden) pollLive();
+  }, 1500);
+  setInterval(() => {
+    if (!document.hidden && (state.activeView === 'overview' || state.activeView === 'diagnostics' || state.activeView === 'stress')) {
       refreshDiagnostics();
     }
   }, 8000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      pollLive();
+      if (state.activeView === 'overview' || state.activeView === 'diagnostics' || state.activeView === 'stress') {
+        refreshDiagnostics();
+      }
+    }
+  });
 })();
