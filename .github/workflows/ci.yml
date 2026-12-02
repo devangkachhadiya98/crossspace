@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-tests-linux:
+    name: Core Tests (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Run xUnit tests with coverage
+        run: >
+          dotnet test tests/CrossSpace.Tests/CrossSpace.Tests.csproj
+          -c Release
+          --collect:"XPlat Code Coverage"
+          --results-directory ./artifacts/test-results
+          --verbosity normal
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-coverage-linux
+          path: artifacts/test-results/**/*.cobertura.xml
+
+  windows-build-and-package:
+    name: Windows Build, Smoke & Installer (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Check formatting
+        run: dotnet format whitespace CrossSpace.sln --verify-no-changes
+
+      - name: Build, test, and package
+        shell: pwsh
+        run: .\scripts\Publish-Release.ps1 -SkipGuiSmoke
+
+      - name: Upload Windows release preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: crossspace-win-x64
+          path: |
+            artifacts/CrossSpace-*.zip
+            artifacts/CrossSpace-Setup-*.exe
+            artifacts/SHA256SUMS.txt
+          if-no-files-found: error

@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach (for example, v1.0.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Verify tagged version matches Directory.Build.props
+        shell: pwsh
+        run: |
+          [xml]$props = Get-Content .\Directory.Build.props
+          $propVersion = ($props.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1).Trim()
+          $rawTag = "${{ inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($rawTag)) { $rawTag = "${{ github.ref_name }}" }
+          if ($rawTag -notmatch '^v\d+\.\d+\.\d+') {
+            throw "Expected semantic version tag starting with 'v', got '$rawTag'."
+          }
+          if ("v$propVersion" -ne $rawTag) {
+            throw "Tag '$rawTag' does not match Directory.Build.props version 'v$propVersion'."
+          }
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Build, test, and package installer + portable ZIP
+        shell: pwsh
+        run: .\scripts\Publish-Release.ps1 -SkipGuiSmoke
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            artifacts/CrossSpace-Setup-*.exe
+            artifacts/CrossSpace-*-win-x64.zip
+            artifacts/SHA256SUMS.txt
