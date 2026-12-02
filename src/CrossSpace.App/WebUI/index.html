@@ -1,0 +1,1856 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="obsidian">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CrossSpace</title>
+  <link rel="icon" href="/app.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Narrow Sculpted Icon Rail -->
+    <aside class="sidebar">
+      <!-- Standalone Bold 3-Segment Notched Ring Emblem -->
+      <div class="emblem-wrap" id="brandEmblemDrag" title="CrossSpace">
+        <svg class="crossspace-emblem" viewBox="0 0 64 64" width="42" height="42" fill="none">
+          <defs>
+            <linearGradient id="csRingGrad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ffffff"/>
+              <stop offset="55%" stop-color="#bae6fd"/>
+              <stop offset="100%" stop-color="var(--accent)"/>
+            </linearGradient>
+          </defs>
+          <!-- 3 Bold Sculpted 96° Arc Segments with 24° Radial Notches (Circumference on r=21 is 131.95; 96° = 35.2, 24° gap = 8.8) -->
+          <circle cx="32" cy="32" r="21" stroke="url(#csRingGrad)" stroke-width="8.5" stroke-dasharray="35.18 8.8" transform="rotate(-78 32 32)"/>
+          <circle cx="32" cy="32" r="5" fill="var(--accent)"/>
+        </svg>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-btn active" data-view="overview">
+          <svg class="nav-svg" viewBox="0 0 24 24"><polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Home</span>
+        </button>
+        <button class="nav-btn" data-view="fans">
+          <svg class="nav-svg" viewBox="0 0 24 24"><path d="M12 12c0-3 2.5-5.5 5.5-5.5S23 9 23 12H12zm0 0c3 0 5.5 2.5 5.5 5.5S15 23 12 23V12zm0 0c0 3-2.5 5.5-5.5 5.5S1 15 1 12h11zm0 0C9 12 6.5 9.5 6.5 6.5S9 1 12 1v11z"/><circle cx="12" cy="12" r="2"/></svg>
+          <span>Cooling</span>
+        </button>
+        <button class="nav-btn" data-view="graphs">
+          <svg class="nav-svg" viewBox="0 0 24 24"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg>
+          <span>Graphs</span>
+        </button>
+        <button class="nav-btn" data-view="stress">
+          <svg class="nav-svg" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>Stress</span>
+        </button>
+        <button class="nav-btn" data-view="diagnostics">
+          <svg class="nav-svg" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+          <span>Health</span>
+        </button>
+        <button class="nav-btn" data-view="sensors">
+          <svg class="nav-svg" viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></svg>
+          <span>Sensors</span>
+        </button>
+        <button class="nav-btn" data-view="overlay">
+          <svg class="nav-svg" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><rect x="11" y="7" width="8" height="6" rx="1.5"/></svg>
+          <span>Overlay</span>
+        </button>
+        <button class="nav-btn" data-view="settings">
+          <svg class="nav-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="rail-bottom">
+        <button class="rail-icon-action hidden" id="btnElevateSidebar" title="Unlock Administrator EC Hardware Control">⚡</button>
+      </div>
+    </aside>
+
+    <!-- Main Seamless Frameless Workspace -->
+    <div class="main-area">
+      <!-- Unified Frameless Title Bar + Proper Full Device Identity + MSI & Windows Dropdowns -->
+      <header class="unified-titlebar" id="unifiedTitlebar">
+        <div class="device-hero-identity" title="Drag to move • Double-click to Maximize / Restore">
+          <div class="device-name-row">
+            <span class="brand-prefix">CROSSSPACE</span>
+            <span class="brand-divider">/</span>
+            <h1 id="headerDeviceName">Detecting System...</h1>
+            <button class="spec-pill-btn no-drag" id="btnOpenSpecsModal" title="View Full Manufacturer Hardware Specifications">ⓘ Specs</button>
+          </div>
+          <div class="device-meta-sub" id="headerDeviceMeta">Initializing hardware telemetry...</div>
+        </div>
+
+        <div class="titlebar-controls no-drag">
+          <!-- MSI User Scenario Dropdown (Automatically shown on MSI hardware) -->
+          <div class="hdr-select-pill msi-select-pill" id="msiDropdownWrap" title="MSI Hardware User Scenario">
+            <span class="sel-tag">MSI</span>
+            <select id="msiScenarioSelect" class="inline-plan-select amber-select"></select>
+          </div>
+
+          <!-- Windows Power Scheme Dropdown -->
+          <div class="hdr-select-pill" title="Windows Power Scheme">
+            <span class="sel-tag">Power</span>
+            <select id="winSchemeSelect" class="inline-plan-select"></select>
+          </div>
+
+          <!-- Live Recording Pill -->
+          <div class="rec-pill" title="Active telemetry session timer">
+            <span class="rec-dot" id="recDot"></span>
+            <span id="recStatusText">00:00:00</span>
+          </div>
+
+          <!-- Quick Utility Icons -->
+          <button class="hdr-util-btn" id="btnPauseToggle" title="Pause / Resume Logging">❚❚</button>
+          <button class="hdr-util-btn" id="btnSessionRecord" title="Tag Named Session">●</button>
+          <button class="hdr-util-btn" id="btnTopResetPeaks" title="Reset Session Min/Max">↺</button>
+          <button class="hdr-util-btn" id="btnMiniHudToggle" title="Floating In-Game OSD">⧉</button>
+          <button class="hdr-util-btn" id="btnCycleTheme" title="Switch Visual Theme">◐</button>
+          <button class="hdr-util-btn" id="btnQuickExport" title="Export Thermal Report">⬇</button>
+
+          <span class="win-sep"></span>
+
+          <!-- Seamless Integrated Window Caption Buttons -->
+          <button class="win-ctrl-btn" id="btnWinMin" title="Minimize">─</button>
+          <button class="win-ctrl-btn" id="btnWinMax" title="Maximize / Restore">▢</button>
+          <button class="win-ctrl-btn win-close" id="btnWinClose" title="Minimize to System Tray">✕</button>
+        </div>
+      </header>
+
+      <!-- Global Stress Active Banner -->
+      <div class="bench-banner hidden" id="globalBenchBanner">
+        <div class="bench-banner-info">
+          <strong id="benchBannerPhase">Stress Test Active</strong>
+          <span id="benchBannerMsg">Driving hardware load...</span>
+        </div>
+        <div class="bench-progress-wrap">
+          <div class="bench-progress-bar" id="benchBannerBar" style="width:0%"></div>
+        </div>
+        <button class="btn btn-danger-sm" id="btnCancelBenchBanner">■ Stop</button>
+      </div>
+
+      <!-- VIEW 1: SCULPTED HOME DECK -->
+      <section class="view active" id="view-overview">
+        <!-- Quick Access Sculpted Hex-Badge Tiles (Memory Boost, Storage I/O, Network, System Health) -->
+        <div class="quick-access-row">
+          <div class="qa-card" id="qaRamCard">
+            <div class="qa-hex"><svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></div>
+            <div class="qa-info">
+              <div class="qa-top"><span>MEMORY OPTIMIZER</span><button class="mini-inline-btn" id="btnOvRamClean">Purge</button></div>
+              <strong id="ovVitalRam">--.- / --.- GB</strong>
+              <div class="therm-bar-track"><div class="therm-bar-fill sys-fill" id="ovVitalRamBar" style="width:50%"></div></div>
+              <span class="ram-toast hidden" id="sideRamToast"></span>
+            </div>
+          </div>
+
+          <div class="qa-card clickable" data-jump-view="sensors">
+            <div class="qa-hex emerald"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="8" x2="7" y2="8.01"/><line x1="7" y1="16" x2="17" y2="16"/></svg></div>
+            <div class="qa-info">
+              <div class="qa-top">
+                <span>NVME STORAGE</span>
+                <div class="qa-top-actions">
+                  <em id="ovVitalSsdTemp">--°C</em>
+                  <button class="mini-inline-btn" data-systool="explorer" title="Open File Explorer (This PC)">C: ↗</button>
+                </div>
+              </div>
+              <strong id="ovVitalDiskIo">R 0.0 • W 0.0 MB/s</strong>
+              <div class="therm-bar-track"><div class="therm-bar-fill gpu-fill" id="ovVitalDiskBar" style="width:4%"></div></div>
+            </div>
+          </div>
+
+          <div class="qa-card">
+            <div class="qa-hex violet"><svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></div>
+            <div class="qa-info">
+              <div class="qa-top"><span id="ovNetCardTitle">NETWORK</span><button class="mini-inline-btn" id="btnSwapNetUnit" title="Switch between Mbps (bits/s) and MB/s (bytes/s)">Mbps ⇄</button></div>
+              <strong id="ovVitalNet">↓ 0.0 • ↑ 0.0 KB/s</strong>
+              <div class="therm-bar-track"><div class="therm-bar-fill sys-fill" id="ovVitalNetBar" style="width:5%"></div></div>
+            </div>
+          </div>
+
+          <div class="qa-card clickable" data-jump-view="diagnostics">
+            <div class="qa-hex cyan"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+            <div class="qa-info">
+              <div class="qa-top">
+                <span>THERMAL HEALTH</span>
+                <div class="qa-top-actions">
+                  <em id="ovHealthGrade">Optimal</em>
+                  <button class="mini-inline-btn" data-jump-view="stress" title="Open Stress &amp; Benchmark Lab">Stress ↗</button>
+                </div>
+              </div>
+              <strong><span id="ovHealthScore">--</span> / 100 Index</strong>
+              <div class="therm-bar-track"><div class="therm-bar-fill gpu-fill" id="ovHealthBar" style="width:92%"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sculpted Hexagonal Telemetry Stage + Integrated Single Thermal Mode Dock -->
+        <div class="sculpted-stage-shell">
+          <div class="hex-telemetry-stage">
+            <!-- Hex Module 1: CPU -->
+            <div class="hex-unit clickable" data-jump-view="graphs">
+              <div class="hex-gauge-box">
+                <svg class="hex-gauge-svg" viewBox="0 0 120 120">
+                  <polygon class="hex-track" points="60,6 107,33 107,87 60,114 13,87 13,33"/>
+                  <polygon class="hex-arc" id="ovCpuHexArc" points="60,6 107,33 107,87 60,114 13,87 13,33" stroke="#38bdf8" stroke-dasharray="160 360"/>
+                </svg>
+                <div class="hex-center-val">
+                  <div><span id="ovCpuTemp">--</span><small class="unit-temp">°C</small></div>
+                  <em id="ovCpuLoad">--%</em>
+                </div>
+              </div>
+              <div class="hex-meta">
+                <div class="hm-head">
+                  <span class="deck-tag">PROCESSOR</span>
+                  <span class="status-badge good" id="ovCpuBadge">OPTIMAL</span>
+                </div>
+                <h4 id="ovCpuName">Detecting Processor...</h4>
+                <div class="hm-stats">
+                  <span id="ovCpuClock">-.-- GHz</span>
+                  <span>•</span>
+                  <span id="ovCpuPower">--.- W</span>
+                  <span>•</span>
+                  <b id="ovCpuThrottleTag" class="ok-text">Normal</b>
+                </div>
+                <div class="prop-bar-container">
+                  <div class="therm-bar-track">
+                    <div class="therm-bar-fill cpu-cool" id="ovCpuBar" style="width:50%"></div>
+                    <div class="bar-tick-mark" style="left:85%"></div>
+                  </div>
+                  <div class="prop-scale-labels">
+                    <span style="left:0%">0°</span>
+                    <span style="left:50%;transform:translateX(-50%)">50°</span>
+                    <span class="warn-lbl" style="left:85%;transform:translateX(-65%)">85°</span>
+                    <span style="right:0%">100°</span>
+                  </div>
+                </div>
+                <div class="util-subbar-wrap">
+                  <div class="util-subbar-head">
+                    <span>CPU UTILIZATION</span>
+                    <strong id="ovCpuUtilBarLbl">--%</strong>
+                  </div>
+                  <div class="therm-bar-track util-bar-track">
+                    <div class="therm-bar-fill sys-fill" id="ovCpuUtilBar" style="width:0%"></div>
+                  </div>
+                </div>
+                <div class="hm-sub" id="ovCpuMinMax">Min --° • Max --°</div>
+              </div>
+            </div>
+
+            <!-- Hex Module 2: GPU -->
+            <div class="hex-unit clickable" id="ovGpuUnit" data-jump-view="stress">
+              <div class="hex-gauge-box">
+                <svg class="hex-gauge-svg" viewBox="0 0 120 120">
+                  <polygon class="hex-track" points="60,6 107,33 107,87 60,114 13,87 13,33"/>
+                  <polygon class="hex-arc" id="ovGpuHexArc" points="60,6 107,33 107,87 60,114 13,87 13,33" stroke="#10b981" stroke-dasharray="140 360"/>
+                </svg>
+                <div class="hex-center-val">
+                  <div><span id="ovGpuTemp">--</span><small class="unit-temp" id="ovGpuTempUnit">°C</small></div>
+                  <em id="ovGpuLoad" title="GPU Load">--%</em>
+                </div>
+              </div>
+              <div class="hex-meta">
+                <div class="hm-head">
+                  <span class="deck-tag" id="ovGpuDeckTag">GRAPHICS</span>
+                  <span class="status-badge good" id="ovGpuBadge">OPTIMAL</span>
+                </div>
+                <h4 id="ovGpuName">Graphics Adapter</h4>
+                <div class="hm-stats" id="ovGpuStatsRow">
+                  <span id="ovGpuClock">--- MHz</span>
+                  <span>•</span>
+                  <span id="ovGpuPower">--.- W</span>
+                  <span>•</span>
+                  <b id="ovGpuPstate">P8</b>
+                </div>
+                <div class="prop-bar-container" id="ovGpuTempBarWrap">
+                  <div class="therm-bar-track">
+                    <div class="therm-bar-fill gpu-fill" id="ovGpuBar" style="width:45%"></div>
+                    <div class="bar-tick-mark" style="left:82.1%"></div>
+                  </div>
+                  <div class="prop-scale-labels">
+                    <span style="left:0%">0°</span>
+                    <span style="left:52.6%;transform:translateX(-50%)">50°</span>
+                    <span class="warn-lbl" style="left:82.1%;transform:translateX(-50%)">78°</span>
+                    <span style="right:0%">95°</span>
+                  </div>
+                </div>
+                <div class="util-subbar-wrap" id="ovGpuUtilSubbarWrap">
+                  <div class="util-subbar-head">
+                    <span id="ovGpuUtilTitle">dGPU UTILIZATION</span>
+                    <strong id="ovGpuUtilBarLbl">--%</strong>
+                  </div>
+                  <div class="therm-bar-track util-bar-track">
+                    <div class="therm-bar-fill gpu-fill" id="ovGpuUtilBar" style="width:0%"></div>
+                  </div>
+                </div>
+                <div class="util-subbar-wrap" id="ovIgpuSubbarWrap">
+                  <div class="util-subbar-head">
+                    <span id="ovIgpuUtilTitle">INTEGRATED GPU</span>
+                    <strong id="ovIgpuUtilBarLbl">--%</strong>
+                  </div>
+                  <div class="therm-bar-track util-bar-track">
+                    <div class="therm-bar-fill igpu-fill" id="ovIgpuUtilBar" style="width:0%"></div>
+                  </div>
+                </div>
+                <div class="hm-sub" id="ovGpuVram">VRAM -- / ---- MB</div>
+              </div>
+            </div>
+
+            <!-- Module 3: Cooling Turbines / Universal Cooling Card -->
+            <div class="turbine-unit clickable" id="ovFanUnit" data-jump-view="fans">
+              <div class="hm-head">
+                <span class="deck-tag" id="ovFanDeckTag">DUAL COOLING TURBINES</span>
+                <span class="status-badge info" id="ovNoiseDbaBadge">--.- dBA</span>
+              </div>
+              <h4 id="ovFanModeFoot">Auto Thermal Control</h4>
+              <div class="hm-stats" id="ovFanStatsRow">
+                <span id="ovFanAcousticLbl">Moderate Airflow</span>
+                <span>•</span>
+                <span id="ovFanPkgW">--.- W Pkg</span>
+                <span>•</span>
+                <b id="ovFanGuardTag" class="ok-text">Auto EC</b>
+              </div>
+
+              <div class="dual-turbine-stage" id="ovDualTurbineStage">
+                <div class="turbine-pod" id="ovFan1Pod">
+                  <div class="impeller-ring">
+                    <svg class="impeller-svg" id="svgFan1Rotor" viewBox="0 0 64 64">
+                      <circle cx="32" cy="32" r="29" fill="none" stroke="rgba(56,189,248,0.22)" stroke-width="1.5" stroke-dasharray="4 3"/>
+                      <g fill="rgba(56,189,248,0.85)">
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(60 32 32)"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(120 32 32)"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(180 32 32)"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(240 32 32)"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(300 32 32)"/>
+                      </g>
+                      <circle cx="32" cy="32" r="7" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
+                    </svg>
+                  </div>
+                  <div class="turbine-readout">
+                    <div class="turbine-duty-row">
+                      <span id="ovFan1Label">FAN 1 • CPU</span>
+                      <em id="ovFan1DutyTxt">--%</em>
+                    </div>
+                    <strong id="ovFan1RpmBig">---- <small>RPM</small></strong>
+                    <div class="therm-bar-track fan-pod-bar">
+                      <div class="therm-bar-fill cpu-cool" id="ovFan1Bar" style="width:40%"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="turbine-pod" id="ovFan2Pod">
+                  <div class="impeller-ring">
+                    <svg class="impeller-svg" id="svgFan2Rotor" viewBox="0 0 64 64">
+                      <circle cx="32" cy="32" r="29" fill="none" stroke="rgba(16,185,129,0.22)" stroke-width="1.5" stroke-dasharray="4 3"/>
+                      <g fill="rgba(16,185,129,0.85)">
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(60 32 32)"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(120 32 32)"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(180 32 32)"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(240 32 32)"/>
+                        <path d="M32 32 C30 20, 35 9, 43 11 C39 19, 36 25, 32 32 Z" transform="rotate(300 32 32)"/>
+                      </g>
+                      <circle cx="32" cy="32" r="7" fill="#0f172a" stroke="#10b981" stroke-width="2"/>
+                    </svg>
+                  </div>
+                  <div class="turbine-readout">
+                    <div class="turbine-duty-row">
+                      <span id="ovFan2Label">FAN 2 • GPU</span>
+                      <em id="ovFan2DutyTxt">--%</em>
+                    </div>
+                    <strong id="ovFan2RpmBig">---- <small>RPM</small></strong>
+                    <div class="therm-bar-track fan-pod-bar">
+                      <div class="therm-bar-fill gpu-fill" id="ovFan2Bar" style="width:40%"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="no-fan-stage hidden" id="ovNoFanStage">
+                <div class="no-fan-row">
+                  <span>ACTIVE COOLING</span>
+                  <strong id="ovNoFanPolicyVal">BIOS / Firmware Managed</strong>
+                </div>
+                <div class="no-fan-row">
+                  <span>RPM SENSOR</span>
+                  <strong id="ovNoFanSensorVal">Not Exposed by Motherboard</strong>
+                </div>
+                <div class="no-fan-sub" id="ovNoFanHint">Click to inspect cooling telemetry &amp; Windows Power Plans.</div>
+              </div>
+
+              <div class="hm-sub" id="ovFanSubMeta">Detecting Cooling Hardware...</div>
+            </div>
+          </div>
+
+          <!-- SINGLE Command Docked Bottom Mode Switcher (Matches all 5 MSI Scenarios + Universal Fallback!) -->
+          <div class="stage-mode-ribbon" id="stageFanRibbon">
+            <button class="stage-mode-tab perf" data-qfan="performance" data-msi-id="1" id="ribBtnPerf">Extreme Perf</button>
+            <button class="stage-mode-tab auto active" data-qfan="auto" data-msi-id="2" id="ribBtnBal">Balanced</button>
+            <button class="stage-mode-tab quiet" data-qfan="silent" data-msi-id="3" id="ribBtnSilent">Silent</button>
+            <button class="stage-mode-tab quiet hidden" data-msi-only="1" data-msi-id="4" id="ribBtnBattery">Super Battery</button>
+            <button class="stage-mode-tab custom" data-msi-id="5" data-jump-view="fans" id="ribBtnCustom">User Custom ⚙</button>
+            <button class="stage-mode-tab boost" data-qfan="cooler_boost" id="ribBtnBoost">Max Boost</button>
+          </div>
+        </div>
+
+        <!-- Overview Lower: Interactive Multi-Control Graph + Core Matrix & Active Processes -->
+        <div class="overview-lower">
+          <div class="card sculpted-card chart-panel">
+            <div class="ov-chart-header">
+              <div class="ov-chart-title-row">
+                <div>
+                  <h3>Telemetry Stream</h3>
+                  <span class="panel-sub" id="ovChartSubLabel">Live Stream</span>
+                </div>
+                <div class="ov-chart-actions">
+                  <div class="preset-group compact-chips" id="ovRangeChips">
+                    <button class="chip active" data-ovrange="0">Live</button>
+                    <button class="chip" data-ovrange="300000">5m</button>
+                    <button class="chip" data-ovrange="900000">15m</button>
+                    <button class="chip" data-ovrange="3600000">1h</button>
+                    <button class="chip" data-ovrange="21600000">6h</button>
+                    <button class="chip" data-ovrange="86400000">24h</button>
+                  </div>
+                  <button class="btn btn-sm btn-ghost" id="btnOvFreezeChart">❚❚ Freeze</button>
+                  <button class="btn btn-sm btn-ghost" data-jump-view="graphs">Full Graphs ↗</button>
+                </div>
+              </div>
+
+              <div class="ov-chart-controls-bar">
+                <div class="ov-left-toggles" id="ovTempToggles">
+                  <span class="toggle-caption">Traces:</span>
+                  <label class="trace-pill"><input type="checkbox" value="cpuTempC" checked /><i style="background:#38bdf8"></i>CPU °C</label>
+                  <label class="trace-pill"><input type="checkbox" value="gpuTempC" checked /><i style="background:#10b981"></i>GPU °C</label>
+                  <label class="trace-pill"><input type="checkbox" value="ssdTempC" /><i style="background:#fb7185"></i>SSD °C</label>
+                </div>
+                <div class="ov-right-metric">
+                  <span class="toggle-caption">Overlay:</span>
+                  <div class="mode-switch compact-switch" id="ovRightMetricSwitch">
+                    <button class="mode-btn active" data-ovright="fan">Fan RPM</button>
+                    <button class="mode-btn" data-ovright="load">Load %</button>
+                    <button class="mode-btn" data-ovright="power">Power W</button>
+                    <button class="mode-btn" data-ovright="clock">Clock GHz</button>
+                    <button class="mode-btn" data-ovright="none">Off</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="canvas-wrap live-canvas-wrap">
+              <canvas id="overviewLiveCanvas"></canvas>
+              <div class="chart-tooltip hidden" id="overviewTooltip"></div>
+            </div>
+          </div>
+
+          <div class="overview-side-stack">
+            <div class="card sculpted-card compact-card">
+              <div class="panel-head">
+                <h3>Core Matrix (<span id="coreCountLabel">16</span>T)</h3>
+                <span class="panel-sub" id="ovPeakClockInline">-- GHz</span>
+              </div>
+              <div class="cores-grid" id="perCoreGrid"></div>
+            </div>
+
+            <div class="card sculpted-card compact-card workloads-flex-card">
+              <div class="panel-head">
+                <h3>Active Workloads</h3>
+                <span class="panel-sub" id="topMsiPlan">Balanced</span>
+              </div>
+              <div class="proc-col-head">
+                <span>PROCESS</span>
+                <span style="text-align:right">CPU</span>
+                <span style="text-align:right">GPU</span>
+                <span style="text-align:right">MEMORY</span>
+              </div>
+              <div class="proc-list" id="topProcessesList"></div>
+            </div>
+
+            <div class="card sculpted-card compact-card quick-hw-card">
+              <div class="panel-head">
+                <h3>Quick Hardware Controls</h3>
+                <span class="panel-sub" id="ovDisplayResLabel">----×----</span>
+              </div>
+
+              <div class="qhw-row qhw-display-row">
+                <div class="qhw-inline-ctrl">
+                  <span class="qhw-lbl">Refresh</span>
+                  <div class="preset-group compact-chips" id="ovHzGroup"></div>
+                </div>
+                <div class="qhw-inline-ctrl qhw-bright-ctrl hidden" id="ovBrightnessWrap" title="Built-in display brightness">
+                  <span class="qhw-lbl">☀ <b id="ovBrightnessVal">--%</b></span>
+                  <input type="range" id="ovBrightnessSlider" min="5" max="100" step="5" value="80" />
+                </div>
+              </div>
+
+              <div class="qhw-bars">
+                <div class="qhw-bar-item clickable" data-systool="power" title="Open Windows Power &amp; Battery Settings">
+                  <div class="sys-bar-label">
+                    <span id="ovPwrSourceLbl">Power &amp; Battery</span>
+                    <strong id="ovPwrSourceVal">AC • 100%</strong>
+                  </div>
+                  <div class="therm-bar-track"><div class="therm-bar-fill gpu-fill" id="ovBatteryBar" style="width:100%"></div></div>
+                </div>
+
+                <div class="qhw-bar-item clickable" data-systool="storage" title="Open Windows Storage Sense">
+                  <div class="sys-bar-label">
+                    <span id="ovDrivePrimaryLbl">System Drive (C:)</span>
+                    <strong id="ovDrivePrimaryVal">-- / -- GB</strong>
+                  </div>
+                  <div class="therm-bar-track"><div class="therm-bar-fill sys-fill" id="ovDrivePrimaryBar" style="width:45%"></div></div>
+                </div>
+              </div>
+
+              <div class="qhw-actions-grid">
+                <button class="qhw-btn" id="btnOvQuickHud" title="Toggle Floating In-Game OSD">⧉ OSD</button>
+                <button class="qhw-btn" data-systool="graphics" title="Open Windows GPU Hardware Scheduling">🎮 GPU</button>
+                <button class="qhw-btn" data-systool="display" title="Open Windows Display Settings">🖥 Display</button>
+                <button class="qhw-btn" data-systool="sound" title="Open Windows Sound &amp; Output Settings">🔊 Sound</button>
+                <button class="qhw-btn" data-systool="power" title="Open Windows Power &amp; Battery Settings">⚡ Power</button>
+                <button class="qhw-btn" data-systool="taskmgr" title="Open Windows Task Manager">📊 Task</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: COOLING & CURVES -->
+      <section class="view" id="view-fans">
+        <div class="admin-ec-banner hidden" id="fanAdminBanner">
+          <div>
+            <strong>Hardware Embedded Controller Elevation</strong>
+            <p>Relaunch with Administrator privileges to enable direct EC hardware fan curve writes and physical rotor tachometer polling.</p>
+          </div>
+          <button class="btn btn-primary" id="btnElevateFanView">⚡ Relaunch as Administrator</button>
+        </div>
+
+        <div class="universal-cooling-banner hidden" id="fanUniversalBanner">
+          <div class="ucb-info">
+            <strong id="fanUniversalTitle">BIOS / Power-Plan Managed Cooling</strong>
+            <p id="fanUniversalDesc">Vendor EC fan curve writes are hardware-locked on this model. Fan speeds are managed automatically by your motherboard BIOS and active Windows Power Plan.</p>
+          </div>
+          <div class="ucb-actions">
+            <select id="fanWinPlanSelect" class="ucb-select" title="Active Windows Power Plan"></select>
+            <button class="btn btn-sm btn-primary hidden" id="btnElevateUniversalBanner">⚡ Run as Admin</button>
+          </div>
+        </div>
+
+        <div class="card sculpted-card" id="fanModesCard">
+          <div class="panel-head" style="margin-bottom:10px">
+            <div>
+              <div class="card-eyebrow">THERMAL &amp; ACOUSTIC PROFILES</div>
+              <h3>Cooling Profile &amp; Fan Architecture</h3>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-sm btn-accent-soft" id="btnRestorePlanAuto">↻ Auto (Plan Default)</button>
+              <button class="btn btn-sm btn-ghost" id="btnFanCoolerBoostToggle">🌪 Max Cooler Boost</button>
+            </div>
+          </div>
+
+          <div class="fan-modes-grid" id="fanModeCards">
+            <div class="fan-mode-card active" data-fmode="auto">
+              <div class="fm-head"><strong>Auto</strong><span class="status-badge good">Default</span></div>
+              <p>Adapts automatically to your active power scheme.</p>
+            </div>
+            <div class="fan-mode-card" data-fmode="silent">
+              <div class="fm-head"><strong>Quiet</strong><span>&lt;34 dBA</span></div>
+              <p>Whisper-low rotor speeds for silent environments.</p>
+            </div>
+            <div class="fan-mode-card" data-fmode="balanced">
+              <div class="fm-head"><strong>Balanced</strong><span>Daily</span></div>
+              <p>Progressive thermal curve with balanced acoustics.</p>
+            </div>
+            <div class="fan-mode-card" data-fmode="performance">
+              <div class="fm-head"><strong>Performance</strong><span>Gaming</span></div>
+              <p>Aggressive ramp for sustained CPU + GPU boost clocks.</p>
+            </div>
+            <div class="fan-mode-card" data-fmode="cooler_boost">
+              <div class="fm-head"><strong>Max Boost</strong><span class="status-badge warn">100%</span></div>
+              <p>Maximum dual-impeller velocity (~5,600 RPM).</p>
+            </div>
+            <div class="fan-mode-card" data-fmode="manual">
+              <div class="fm-head"><strong>Manual %</strong><span>Fixed</span></div>
+              <p>Lock Fan 1 and Fan 2 to exact duty percentages.</p>
+            </div>
+            <div class="fan-mode-card" data-fmode="custom">
+              <div class="fm-head"><strong>Custom Curve</strong><span>6-Node</span></div>
+              <p>Independent draggable 6-point CPU &amp; GPU curves.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="fan-studio-lower">
+          <div class="card sculpted-card" id="fanCurvesCard">
+            <div class="panel-head">
+              <div>
+                <h3 id="fanEditorTitle">6-Point Fan Curve Tuner</h3>
+                <span class="panel-sub" id="fanEditorSub">Drag curve nodes vertically to customize fan response</span>
+              </div>
+              <div class="mode-switch" id="curveChannelSwitch">
+                <button class="mode-btn active" data-fchan="cpu" id="btnChanFan1">Fan 1 • CPU</button>
+                <button class="mode-btn" data-fchan="gpu" id="btnChanFan2">Fan 2 • GPU</button>
+              </div>
+            </div>
+
+            <div class="fan-live-kpis">
+              <div class="kpi-box"><span id="fan1KpiLbl">CPU Fan 1</span><strong id="fnLiveFan1">---- RPM</strong></div>
+              <div class="kpi-box" id="fan2KpiBox"><span id="fan2KpiLbl">GPU Fan 2</span><strong id="fnLiveFan2">---- RPM</strong></div>
+              <div class="kpi-box"><span>Acoustics</span><strong id="fnLiveNoise">--.- dBA</strong></div>
+              <div class="kpi-box"><span>Active Profile</span><strong id="fnLiveStatus">Auto</strong></div>
+            </div>
+
+            <div class="manual-sliders-box" id="manualSlidersBox">
+              <div class="manual-slider-col">
+                <div class="sys-bar-label">
+                  <span>Manual Fan 1 (CPU)</span>
+                  <strong id="lblManualCpuPct">55%</strong>
+                </div>
+                <input type="range" id="rngManualCpu" min="0" max="100" step="5" value="55" />
+              </div>
+              <div class="manual-slider-col">
+                <div class="sys-bar-label">
+                  <span>Manual Fan 2 (GPU)</span>
+                  <strong id="lblManualGpuPct">55%</strong>
+                </div>
+                <input type="range" id="rngManualGpu" min="0" max="100" step="5" value="55" />
+              </div>
+              <button class="btn btn-sm btn-primary" id="btnApplyManualSliders">Apply %</button>
+            </div>
+
+            <div class="canvas-wrap curve-canvas-wrap">
+              <canvas id="fanCurveCanvas"></canvas>
+            </div>
+
+            <div class="fan-curve-footer">
+              <div class="btn-row">
+                <button class="btn btn-primary" id="btnApplyCustomCurve">✓ Apply Custom Curve</button>
+                <button class="btn btn-ghost" id="btnCopyPresetToCustom">Reset Curve</button>
+              </div>
+              <span class="save-msg" id="fanApplyToast"></span>
+            </div>
+          </div>
+
+          <div class="card sculpted-card setting-studio-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">PRIORITY THERMAL GUARD (WORKS IN DO NOT DISTURB)</div>
+              <h3>Low-Fan Overheat Protection</h3>
+              <p class="panel-sub">
+                Displays an actionable non-activating overlay above fullscreen games and Windows Do Not Disturb mode so you can switch back to Auto in one click.
+              </p>
+            </div>
+
+            <div class="switch-list">
+              <div class="switch-item">
+                <div>
+                  <strong>Priority DND-Bypass Overlay</strong>
+                  <p>Show actionable alert card even during Do Not Disturb / Focus Assist</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkDndOverlay" checked /><span></span></label>
+              </div>
+
+              <div class="switch-item">
+                <div>
+                  <strong>Low-Fan + Rising Heat Warning</strong>
+                  <p>Warn with 1-click "Switch to Auto" when fans are restricted too low</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkLowFanWarn" checked /><span></span></label>
+              </div>
+
+              <div class="thresh-row">
+                <div><span>CPU Warn (°C)</span><input type="number" id="inpLowFanCpuC" min="65" max="98" value="82" /></div>
+                <div><span>GPU Warn (°C)</span><input type="number" id="inpLowFanGpuC" min="60" max="92" value="76" /></div>
+              </div>
+
+              <div class="switch-item">
+                <div>
+                  <strong>Critical Hardware Safety Override</strong>
+                  <p>Auto-restore normal Auto curve at ≥96°C CPU or ≥88°C GPU</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkAutoRestoreFan" checked /><span></span></label>
+              </div>
+
+              <div class="switch-item">
+                <div>
+                  <strong>Sync Auto Curve with Power Plan</strong>
+                  <p>Match Auto fan behavior to Quiet, Balanced, or High Performance plan</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkSyncFanPlan" checked /><span></span></label>
+              </div>
+            </div>
+
+            <div class="settings-actions" style="justify-content:space-between;flex-wrap:wrap">
+              <button class="btn btn-primary" id="btnSaveFanGuard">✓ Save Protection</button>
+              <button class="btn btn-accent-soft" id="btnTestDndAlert">🔔 Preview DND Alert</button>
+            </div>
+            <span class="save-msg" id="fanGuardSaveMsg"></span>
+
+            <div class="fan-headroom-pod">
+              <div class="card-eyebrow" style="margin-bottom:2px">LIVE THERMAL MARGIN &amp; EC TELEMETRY</div>
+              <div class="fan-headroom-bars">
+                <div>
+                  <div class="sys-bar-label"><span>CPU Headroom</span><strong id="fnMarginCpuBarTxt">--°C</strong></div>
+                  <div class="therm-bar-track"><div class="therm-bar-fill cpu-cool" id="fnMarginCpuBar" style="width:65%"></div></div>
+                </div>
+                <div>
+                  <div class="sys-bar-label"><span>dGPU Headroom</span><strong id="fnMarginGpuBarTxt">--°C</strong></div>
+                  <div class="therm-bar-track"><div class="therm-bar-fill gpu-fill" id="fnMarginGpuBar" style="width:55%"></div></div>
+                </div>
+                <div>
+                  <div class="sys-bar-label"><span>Combined Package Heat</span><strong id="fnPkgLoadBarTxt">--.- W</strong></div>
+                  <div class="therm-bar-track"><div class="therm-bar-fill sys-fill" id="fnPkgLoadBar" style="width:40%"></div></div>
+                </div>
+              </div>
+              <div class="fan-live-kpis" style="margin:0;grid-template-columns:repeat(2,1fr)">
+                <div class="kpi-box"><span>CPU Margin to TjMax</span><strong id="fnMarginCpu">--.- °C</strong></div>
+                <div class="kpi-box"><span>GPU Thermal Margin</span><strong id="fnMarginGpu">--.- °C</strong></div>
+                <div class="kpi-box"><span>Package Heat Load</span><strong id="fnTotalPkgW">--.- W</strong></div>
+                <div class="kpi-box"><span>Controller Backend</span><strong id="fnBackendSource">Hardware EC</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: TELEMETRY GRAPHS (100% VIEWPORT-FIT, ZERO SCROLL ACROSS ALL 4 MODES) -->
+      <section class="view graphs-viewport-view" id="view-graphs">
+        <div class="card sculpted-card graph-toolbar-card">
+          <div class="toolbar-row">
+            <div class="preset-group compact-chips" id="rangePresets">
+              <button class="chip active" data-range="300000">Live 5m</button>
+              <button class="chip" data-range="900000">15m</button>
+              <button class="chip" data-range="3600000">1h</button>
+              <button class="chip" data-range="21600000">6h</button>
+              <button class="chip" data-range="86400000">24h</button>
+              <button class="chip" data-range="172800000">2d</button>
+              <button class="chip" data-range="604800000">7d</button>
+              <button class="chip" data-range="2592000000">30d</button>
+              <button class="chip" data-range="7776000000">90d</button>
+              <button class="chip" data-range="0">All ∞</button>
+              <button class="chip" id="btnToggleCustomRange">Custom ▾</button>
+              <button class="btn btn-ghost btn-sm hidden" id="btnResetZoom">↺ Reset Zoom</button>
+            </div>
+
+            <div class="mode-switch">
+              <button class="mode-btn active" data-gmode="combined">Combined</button>
+              <button class="mode-btn" data-gmode="stacked">3-Pane Sync</button>
+              <button class="mode-btn" data-gmode="scatter">W vs °C</button>
+              <button class="mode-btn" data-gmode="histogram">Histogram</button>
+            </div>
+          </div>
+
+          <div class="toolbar-row secondary-row hidden" id="customRangeDrawer">
+            <div class="custom-range-box">
+              <label>Window:</label>
+              <input type="datetime-local" id="customFromInput" />
+              <span>→</span>
+              <input type="datetime-local" id="customToInput" />
+              <button class="btn btn-sm btn-primary" id="btnApplyCustomRange">Apply</button>
+            </div>
+            <div class="resolution-info" id="graphResolutionInfo">Drag across chart to zoom</div>
+          </div>
+
+          <div class="graph-subbar">
+            <div class="series-toggles-inline" id="combinedSeriesToggles">
+              <label class="trace-pill"><input type="checkbox" data-axis="left" data-unit="C" value="cpuTempC" checked /><i style="background:#38bdf8"></i>CPU °C</label>
+              <label class="trace-pill"><input type="checkbox" data-axis="left" data-unit="C" value="gpuTempC" checked /><i style="background:#10b981"></i>GPU °C</label>
+              <label class="trace-pill"><input type="checkbox" data-axis="left" data-unit="C" value="ssdTempC" /><i style="background:#fb7185"></i>SSD °C</label>
+              <span class="sub-sep">|</span>
+              <label class="trace-pill"><input type="checkbox" data-axis="right" data-unit="RPM" value="cpuFanRpm" checked /><i style="background:#f59e0b"></i>Fan 1 RPM</label>
+              <label class="trace-pill"><input type="checkbox" data-axis="right" data-unit="RPM" value="gpuFanRpm" checked /><i style="background:#a78bfa"></i>Fan 2 RPM</label>
+              <label class="trace-pill"><input type="checkbox" data-axis="right" data-unit="W" value="cpuPowerW" /><i style="background:#f59e0b"></i>CPU W</label>
+              <label class="trace-pill"><input type="checkbox" data-axis="right" data-unit="W" value="gpuPowerW" /><i style="background:#eab308"></i>GPU W</label>
+              <label class="trace-pill"><input type="checkbox" data-axis="right" data-unit="GHz" value="cpuClockGhz" /><i style="background:#a78bfa"></i>GHz</label>
+              <label class="trace-pill"><input type="checkbox" data-axis="right" data-unit="%" value="cpuLoadPct" /><i style="background:#f472b6"></i>CPU %</label>
+              <label class="trace-pill"><input type="checkbox" data-axis="right" data-unit="%" value="gpuLoadPct" /><i style="background:#2dd4bf"></i>GPU %</label>
+            </div>
+
+            <div class="inline-kpi-ribbon">
+              <span>CPU <strong id="gsCpuAvgMax">--/--°</strong></span>
+              <span>P95 <strong id="gsCpuP95">--°</strong></span>
+              <span>GPU <strong id="gsGpuAvgMax">--/--°</strong></span>
+              <span>Clk <strong id="gsAvgClock">--GHz</strong></span>
+              <span>≥85° <strong id="gsOver85">0%</strong></span>
+              <span>Pts <strong id="gsSampleCount">0</strong></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card sculpted-card chart-panel flex-fill-panel" id="combinedChartCard">
+          <div class="canvas-wrap fill-canvas-wrap">
+            <canvas id="historyCombinedCanvas"></canvas>
+            <div class="chart-tooltip hidden" id="combinedTooltip"></div>
+          </div>
+        </div>
+
+        <div class="stacked-charts-grid hidden" id="stackedChartsContainer">
+          <div class="card sculpted-card stacked-card">
+            <div class="stacked-head">
+              <div class="stacked-title">Temperatures (20°C – 100°C)</div>
+              <div class="legend-inline">
+                <span class="leg-item"><i style="background:#38bdf8"></i>CPU</span>
+                <span class="leg-item"><i style="background:#10b981"></i>GPU</span>
+                <span class="leg-item"><i style="background:#fb7185"></i>SSD</span>
+              </div>
+            </div>
+            <div class="canvas-wrap stacked-wrap">
+              <canvas id="stackTempCanvas"></canvas>
+              <div class="chart-tooltip hidden" id="stackTip0"></div>
+            </div>
+          </div>
+          <div class="card sculpted-card stacked-card">
+            <div class="stacked-head">
+              <div class="stacked-title">Power (0–80 W) &amp; Fan Speed (0–6000 RPM)</div>
+              <div class="legend-inline">
+                <span class="leg-item"><i style="background:#f59e0b"></i>CPU W</span>
+                <span class="leg-item"><i style="background:#eab308"></i>GPU W</span>
+                <span class="leg-item"><i style="background:#38bdf8"></i>Fan 1 RPM</span>
+              </div>
+            </div>
+            <div class="canvas-wrap stacked-wrap">
+              <canvas id="stackPowerCanvas"></canvas>
+              <div class="chart-tooltip hidden" id="stackTip1"></div>
+            </div>
+          </div>
+          <div class="card sculpted-card stacked-card">
+            <div class="stacked-head">
+              <div class="stacked-title">Utilization (0% – 100%)</div>
+              <div class="legend-inline">
+                <span class="leg-item"><i style="background:#f472b6"></i>CPU %</span>
+                <span class="leg-item"><i style="background:#2dd4bf"></i>GPU %</span>
+                <span class="leg-item"><i style="background:#94a3b8"></i>RAM %</span>
+                <span class="leg-item"><i style="background:#60a5fa"></i>Disk %</span>
+              </div>
+            </div>
+            <div class="canvas-wrap stacked-wrap">
+              <canvas id="stackLoadCanvas"></canvas>
+              <div class="chart-tooltip hidden" id="stackTip2"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card sculpted-card chart-panel flex-fill-panel hidden" id="analyticsChartCard">
+          <div class="panel-head" style="flex-shrink:0">
+            <div>
+              <h3 id="analyticsChartTitle">Thermal Resistance Scatter (Power Watts vs. Temperature °C)</h3>
+              <span class="panel-sub" id="analyticsChartSub">Lower slope (°C/W) indicates superior thermal transfer</span>
+            </div>
+          </div>
+          <div class="canvas-wrap fill-canvas-wrap">
+            <canvas id="analyticsCanvas"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: STRESS & BENCHMARK LAB -->
+      <section class="view" id="view-stress">
+        <div class="stress-top-grid">
+          <div class="card sculpted-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">THERMAL STABILITY, AVX2/FMA, GFLOPS &amp; GRAPHICS VALIDATION</div>
+              <h3 id="stressSuiteTitle">System, CPU, GPU &amp; RAM Stress Suite</h3>
+              <p class="panel-sub" id="stressSuiteSub">
+                Drives HighQoS 256-bit AVX2/FMA vector threads, D3D11 GPU compute shaders, and DRAM traffic with live GFLOPS &amp; 15s recovery scoring. Safety cutoff at <strong>99°C CPU / 89°C GPU</strong>.
+              </p>
+            </div>
+
+            <div class="stress-modes-grid" id="stressModeCards">
+              <div class="stress-mode-card active" data-smode="combined_soak" id="stressCardCombined">
+                <div class="sm-title" id="stressCombinedTitle">⚡ Full System (CPU + GPU)</div>
+                <div class="sm-desc" id="stressCombinedDesc">100% AVX2/FMA CPU + 100% GPU compute simultaneously to test max wattage &amp; shared cooling capacity.</div>
+              </div>
+              <div class="stress-mode-card" data-smode="cpu_multi" id="stressCardCpu">
+                <div class="sm-title">🧮 CPU All-Core AVX2 / FMA</div>
+                <div class="sm-desc">256-bit vector FMA saturation across all logical cores for maximum PL1/PL2 CPU watts &amp; GFLOPS.</div>
+              </div>
+              <div class="stress-mode-card" data-smode="gpu_compute" id="stressCardDgpu">
+                <div class="sm-title" id="stressDgpuTitle">🔥 Discrete GPU Compute</div>
+                <div class="sm-desc" id="stressDgpuDesc">Sustains 100% discrete GPU compute &amp; VRAM shader load at full rated TGP.</div>
+              </div>
+              <div class="stress-mode-card" data-smode="igpu_compute" id="stressCardIgpu">
+                <div class="sm-title" id="stressIgpuTitle">💠 Integrated GPU Compute</div>
+                <div class="sm-desc" id="stressIgpuDesc">Stresses integrated GPU 3D compute &amp; shared system memory bandwidth.</div>
+              </div>
+              <div class="stress-mode-card" data-smode="cpu_single_ram">
+                <div class="sm-title">🚀 Memory &amp; L3 Cache Soak</div>
+                <div class="sm-desc">All-core 512 MB cache-line strided DRAM controller traffic + FMA load.</div>
+              </div>
+              <div class="stress-mode-card" data-smode="total_torture">
+                <div class="sm-title">🌋 Total Torture (All Engines)</div>
+                <div class="sm-desc">Loads AVX2 CPU + Discrete GPU + Integrated GPU + DRAM simultaneously for peak chassis stress.</div>
+              </div>
+            </div>
+
+            <div class="stress-controls-row">
+              <div>
+                <label class="ctrl-lbl">Duration (+15s Cooldown)</label>
+                <div class="preset-group compact-chips" id="stressDurGroup">
+                  <button class="chip" data-sdur="30">30s</button>
+                  <button class="chip active" data-sdur="60">60s</button>
+                  <button class="chip" data-sdur="180">3m</button>
+                  <button class="chip" data-sdur="300">5m</button>
+                  <button class="chip" data-sdur="0" title="Continuous burn-in loop until stopped">♾ Loop</button>
+                  <button class="chip" data-sdur="-1">Custom</button>
+                  <input type="number" id="inpCustomStressSec" class="hidden" min="15" max="3600" step="15" value="120" style="width:66px;padding:3px 6px" title="Custom duration in seconds" />
+                </div>
+              </div>
+              <div>
+                <label class="ctrl-lbl">Intensity</label>
+                <div class="preset-group compact-chips" id="stressIntGroup">
+                  <button class="chip" data-sint="50">50%</button>
+                  <button class="chip" data-sint="80">80%</button>
+                  <button class="chip active" data-sint="100">100%</button>
+                </div>
+              </div>
+              <div class="stress-cta">
+                <label class="trace-pill boost-check-pill" title="Automatically engage 100% Max Cooler Boost fans during test and restore afterward">
+                  <input type="checkbox" id="chkStressAutoBoost" />
+                  <span>🌪 Max Boost</span>
+                </label>
+                <button class="btn btn-primary" id="btnRunStressLab">▶ Start Stress Test</button>
+                <button class="btn btn-danger-sm hidden" id="btnStopStressLab">■ Stop</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card sculpted-card stress-live-card">
+            <div class="panel-head" style="margin-bottom:2px">
+              <div>
+                <div class="card-eyebrow">LIVE 1HZ TELEMETRY &amp; STABILITY VERDICT</div>
+                <h3 id="stressLiveStateTitle">Ready</h3>
+              </div>
+              <div class="stress-head-badges">
+                <span class="stress-timer-pill" id="stElapsedTimerLbl">00:00</span>
+                <span class="status-badge good" id="stVerdictBadge">READY</span>
+                <span class="status-badge info" id="stActiveProfileBadge">Profile</span>
+              </div>
+            </div>
+            <div class="therm-bar-track stress-inline-prog" id="stInlineProgWrap">
+              <div class="therm-bar-fill" id="stInlineProgBar" style="width:0%"></div>
+            </div>
+
+            <div class="stress-kpi-grid">
+              <div class="kpi-box"><span>Live / Peak CPU Temp</span><strong id="stLiveCpu">--.- / --.- °C</strong></div>
+              <div class="kpi-box"><span>CPU Load, Power &amp; Clock</span><strong id="stLiveCpuPwr">--% • --.- W</strong></div>
+              <div class="kpi-box"><span>Live / Peak dGPU Temp</span><strong id="stLiveGpu">--.- / --.- °C</strong></div>
+              <div class="kpi-box"><span>dGPU Load, Power &amp; Clock</span><strong id="stLiveGpuPwr">--% • --.- W</strong></div>
+              <div class="kpi-box"><span>Integrated GPU &amp; Compute</span><strong id="stLiveIgpuRam">iGPU --% • -- GFLOPS</strong></div>
+              <div class="kpi-box"><span>Combined Power &amp; Guard</span><strong id="stLiveCombW">--.- W • 0% Throttle</strong></div>
+            </div>
+
+            <div class="stress-headroom-bars">
+              <div>
+                <div class="sys-bar-label"><span>CPU Thermal Margin</span><strong id="stCpuHeadroomTxt">--°C to TjMax</strong></div>
+                <div class="therm-bar-track"><div class="therm-bar-fill cpu-cool" id="stCpuHeadroomBar" style="width:55%"></div></div>
+              </div>
+              <div>
+                <div class="sys-bar-label"><span>dGPU Thermal Margin</span><strong id="stGpuHeadroomTxt">--°C to Limit</strong></div>
+                <div class="therm-bar-track"><div class="therm-bar-fill gpu-fill" id="stGpuHeadroomBar" style="width:45%"></div></div>
+              </div>
+              <div>
+                <div class="sys-bar-label"><span>Cooling Fan Velocity</span><strong id="stFanVelocityTxt">---- / ---- RPM</strong></div>
+                <div class="therm-bar-track"><div class="therm-bar-fill sys-fill" id="stFanVelocityBar" style="width:50%"></div></div>
+              </div>
+            </div>
+
+            <div class="stress-note-box" id="stressLiveMsgBox">
+              Select a workload and click Start Stress Test, or click any past run below to replay its thermal &amp; wattage curve.
+            </div>
+          </div>
+        </div>
+
+        <div class="stress-bottom-grid">
+          <div class="card sculpted-card flex-table-card">
+            <div class="panel-head">
+              <div>
+                <h3>Stress &amp; Benchmark History</h3>
+                <span class="panel-sub">Click any run to inspect its curve on the right</span>
+              </div>
+              <button class="btn btn-sm btn-ghost" id="btnClearBenchHistory" title="Clear all saved benchmark runs">🧹 Clear</button>
+            </div>
+            <div class="table-wrap flex-scroll-wrap">
+              <table class="data-table stress-hist-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Workload</th>
+                    <th class="num">Dur</th>
+                    <th>Profile / Fans</th>
+                    <th class="num">Peak CPU</th>
+                    <th class="num">CPU W</th>
+                    <th class="num">Peak GPU</th>
+                    <th class="num">GPU W</th>
+                    <th class="num">GFLOPS</th>
+                    <th class="num">Drop</th>
+                    <th class="num">Verdict</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="benchHistoryBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card sculpted-card chart-panel flex-fill-panel">
+            <div class="panel-head" style="flex-shrink:0;gap:6px">
+              <div>
+                <h3 id="stressChartTitle">Stress &amp; Cooldown Trace</h3>
+                <span class="panel-sub" id="stressChartSub">Selected Run Replay • Hover to inspect</span>
+              </div>
+              <div class="ov-chart-actions">
+                <div class="mode-switch compact-switch" id="stressChartSourceSwitch">
+                  <button class="mode-btn active" data-stsrc="run">Selected Run</button>
+                  <button class="mode-btn" data-stsrc="live">Live Stream</button>
+                </div>
+                <div class="mode-switch compact-switch" id="stressRightMetricSwitch">
+                  <button class="mode-btn active" data-stright="power">Watts</button>
+                  <button class="mode-btn" data-stright="fan">RPM</button>
+                  <button class="mode-btn" data-stright="clock">GHz</button>
+                  <button class="mode-btn" data-stright="load">Load %</button>
+                </div>
+              </div>
+            </div>
+            <div class="canvas-wrap fill-canvas-wrap">
+              <canvas id="stressLiveCanvas"></canvas>
+              <div class="chart-tooltip hidden" id="stressTooltip"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: REDESIGNED THERMAL HEALTH & BENCHMARK COMPARE -->
+      <section class="view" id="view-diagnostics">
+        <!-- Visually Optimized Sculpted Health Hero Grid -->
+        <div class="health-hero-grid">
+          <div class="card sculpted-card health-score-stage">
+            <div class="hex-gauge-box lg-hex">
+              <svg class="hex-gauge-svg" viewBox="0 0 120 120">
+                <polygon class="hex-track" points="60,6 107,33 107,87 60,114 13,87 13,33"/>
+                <polygon class="hex-arc" id="diagScoreArc" points="60,6 107,33 107,87 60,114 13,87 13,33" stroke="#10b981" stroke-dasharray="280 360"/>
+              </svg>
+              <div class="hex-center-val">
+                <div><span id="diagScoreCircle">--</span></div>
+                <em class="hex-score-denom">/ 100</em>
+              </div>
+            </div>
+            <div class="health-stage-copy">
+              <div class="health-head-row">
+                <div>
+                  <div class="card-eyebrow">COOLING EFFICIENCY INDEX</div>
+                  <div class="health-title-line">
+                    <h3>System Thermal Health</h3>
+                    <span class="status-badge good" id="diagGradeBadge">OPTIMAL</span>
+                    <span class="panel-sub" id="diagTrackedSpanLabel">0m tracked</span>
+                  </div>
+                </div>
+                <div class="health-quick-actions">
+                  <button class="btn btn-sm btn-ghost" id="btnDiagRefresh" title="Recalculate thermal efficiency health">↻ Refresh</button>
+                  <button class="btn btn-sm btn-accent-soft" data-jump-view="stress" title="Open Stress &amp; Benchmark Lab">▶ Stress</button>
+                  <button class="btn btn-sm btn-ghost" id="btnDiagExport" title="Export CSV + JSON + HTML Diagnostics Report">⬇ Export</button>
+                </div>
+              </div>
+              <div class="health-pill-findings" id="diagFindingsList"></div>
+            </div>
+          </div>
+
+          <div class="health-metrics-4grid">
+            <div class="card sculpted-card h-stat-tile">
+              <span class="deck-tag">STEADY IDLE BASELINE</span>
+              <strong id="diagIdleBase">--°C / --°C</strong>
+              <p>CPU &amp; GPU quiescent floor</p>
+              <div class="therm-bar-track"><div class="therm-bar-fill cpu-cool" id="hbIdleBar" style="width:45%"></div></div>
+            </div>
+            <div class="card sculpted-card h-stat-tile">
+              <span class="deck-tag">SUSTAINED WORKLOAD</span>
+              <strong id="diagLoadBase">--°C @ -- GHz</strong>
+              <p>Active load frequency stability</p>
+              <div class="therm-bar-track"><div class="therm-bar-fill gpu-fill" id="hbLoadBar" style="width:68%"></div></div>
+            </div>
+            <div class="card sculpted-card h-stat-tile">
+              <span class="deck-tag">HIGH-TEMP EXPOSURE (≥92°C)</span>
+              <strong id="diagOver92">0.00%</strong>
+              <p>Share of runtime near thermal limit</p>
+              <div class="therm-bar-track"><div class="therm-bar-fill sys-fill" id="hbOver92Bar" style="width:2%"></div></div>
+            </div>
+            <div class="card sculpted-card h-stat-tile">
+              <span class="deck-tag">THERMAL THROTTLING</span>
+              <strong id="diagThrottlePct">0.00%</strong>
+              <p>Hardware PROCHOT / clock clamp time</p>
+              <div class="therm-bar-track"><div class="therm-bar-fill gpu-fill" id="hbThrottleBar" style="width:2%"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="diag-mid-grid">
+          <!-- Long-Term Thermal Stability Card -->
+          <div class="card sculpted-card drift-card-layout">
+            <div class="panel-head">
+              <div>
+                <div class="card-eyebrow">LONGITUDINAL EFFICIENCY</div>
+                <h3>Long-Term Thermal Drift</h3>
+              </div>
+              <span class="status-badge good" id="driftToneBadge">STABLE</span>
+            </div>
+            <p class="drift-verdict" id="driftVerdictText"></p>
+            <div class="drift-comp-grid">
+              <div class="drift-box">
+                <span>CPU Baseline → Recent</span>
+                <strong id="driftCpuVals">-- → -- °C</strong>
+                <div class="therm-bar-track" style="margin-top:4px"><div class="therm-bar-fill cpu-cool" id="driftCpuBar" style="width:65%"></div></div>
+              </div>
+              <div class="drift-box">
+                <span>GPU Baseline → Recent</span>
+                <strong id="driftGpuVals">-- → -- °C</strong>
+                <div class="therm-bar-track" style="margin-top:4px"><div class="therm-bar-fill gpu-fill" id="driftGpuBar" style="width:48%"></div></div>
+              </div>
+              <div class="drift-box">
+                <span>Thermal Resistance</span>
+                <strong id="driftCwVals">-- → -- °C/W</strong>
+                <div class="therm-bar-track" style="margin-top:4px"><div class="therm-bar-fill sys-fill" style="width:52%"></div></div>
+              </div>
+            </div>
+            <div class="drift-window-footer">
+              <div><span>Baseline Window</span><strong id="driftWindowEarly">--</strong></div>
+              <div><span>Recent Window</span><strong id="driftWindowRecent">--</strong></div>
+              <div><span>Tracked Span</span><strong id="driftSpanTotal">--</strong></div>
+            </div>
+          </div>
+
+          <!-- Side-by-Side A/B Session Comparator -->
+          <div class="card sculpted-card">
+            <div class="ab-head-row">
+              <div>
+                <div class="card-eyebrow">BENCHMARK &amp; SESSION DELTA</div>
+                <h3>A/B Window Comparator</h3>
+              </div>
+              <span class="status-badge info" id="abVerdictPill">Comparing...</span>
+            </div>
+            <div class="ab-toolbar-row">
+              <div class="preset-group compact-chips" id="abQuickPairs">
+                <button class="chip active" data-abpair="early_recent">Early/Recent</button>
+                <button class="chip" data-abpair="hour_vs_prev">1h vs Prev</button>
+                <button class="chip" data-abpair="day_vs_prev">24h vs Prev</button>
+                <button class="chip" data-abpair="custom">Custom</button>
+              </div>
+              <div class="ab-controls">
+                <select id="abSelectA" class="dark-select"></select>
+                <button class="mini-inline-btn" id="btnSwapAb" title="Swap Window A and Window B">⇄</button>
+                <select id="abSelectB" class="dark-select"></select>
+                <button class="btn btn-sm btn-accent-soft" id="btnRunCompare">Compare</button>
+              </div>
+            </div>
+            <div class="ab-custom-bar hidden" id="abCustomBar">
+              <span>A:</span><input type="datetime-local" id="abFromA" /><span>–</span><input type="datetime-local" id="abToA" />
+              <span>B:</span><input type="datetime-local" id="abFromB" /><span>–</span><input type="datetime-local" id="abToB" />
+              <button class="btn btn-sm btn-primary" id="btnApplyAbCustom">Apply</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Metric</th>
+                    <th class="num" id="abColA">Window A</th>
+                    <th class="num" id="abColB">Window B</th>
+                    <th class="num">Delta (B − A)</th>
+                  </tr>
+                </thead>
+                <tbody id="abCompareBody"></tbody>
+              </table>
+            </div>
+            <div class="ab-plans-foot" id="abPlansFoot">Select any two windows or benchmark sessions to compare cooling efficiency.</div>
+          </div>
+        </div>
+
+        <div class="diag-mid-grid">
+          <div class="card sculpted-card">
+            <div class="panel-head">
+              <div>
+                <h3>Power Profile Performance Matrix</h3>
+                <span class="panel-sub">Idle and load baselines grouped by active profile</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Windows Plan</th>
+                    <th>Hardware Mode</th>
+                    <th class="num">Duration</th>
+                    <th class="num">Idle CPU</th>
+                    <th class="num">Load CPU</th>
+                    <th class="num">Peak CPU</th>
+                    <th class="num">Peak GPU</th>
+                    <th class="num">Avg Clock</th>
+                  </tr>
+                </thead>
+                <tbody id="planMatrixBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card sculpted-card">
+            <div class="panel-head">
+              <div>
+                <h3>System Event Timeline</h3>
+                <span class="panel-sub">Recorded thermal peaks and mode transitions</span>
+              </div>
+            </div>
+            <div class="event-feed tall-feed" id="diagEventFeed"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: SENSORS -->
+      <section class="view" id="view-sensors">
+        <div class="card sculpted-card flex-table-card" style="flex:1">
+          <div class="panel-head">
+            <div>
+              <h3>Hardware Sensor Matrix</h3>
+              <span class="panel-sub" id="sensorCountSub">Live, Min, Average, and Max across all subsystems</span>
+            </div>
+            <div class="sensor-controls">
+              <div class="preset-group compact-chips" id="sensorCatChips">
+                <button class="chip active" data-scat="">All</button>
+                <button class="chip" data-scat="cpu">CPU</button>
+                <button class="chip" data-scat="gpu">GPU</button>
+                <button class="chip" data-scat="fan">Cooling</button>
+                <button class="chip" data-scat="memory">Memory &amp; Disk</button>
+                <button class="chip" data-scat="power">Power &amp; Net</button>
+              </div>
+              <div class="search-wrap">
+                <input type="text" id="sensorFilterInput" placeholder="Filter sensors..." />
+                <button class="clear-search-btn hidden" id="btnClearSensorSearch">✕</button>
+              </div>
+              <button class="btn btn-sm btn-ghost" id="btnResetMinMax">↺ Reset Min / Max</button>
+            </div>
+          </div>
+          <div class="table-wrap flex-scroll-wrap">
+            <table class="data-table sensor-table">
+              <thead>
+                <tr>
+                  <th>Sensor</th>
+                  <th class="num">Current</th>
+                  <th class="num">Min</th>
+                  <th class="num">Average</th>
+                  <th class="num">Max</th>
+                  <th>Source</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="allSensorsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6B: OVERLAY & POPUPS CUSTOMIZATION STUDIO -->
+      <section class="view" id="view-overlay">
+        <div class="card sculpted-card overlay-hero-bar">
+          <div class="ov-studio-intro">
+            <div class="card-eyebrow">IN-GAME &amp; DESKTOP FLOATING HUD + PRIORITY POPUPS</div>
+            <h3 style="margin:3px 0 4px">Overlay &amp; Popup Customization Studio</h3>
+            <p class="panel-sub">Every layout, theme, scale, corner radius, and sensor toggle below updates your live floating overlay in real time.</p>
+            <div class="btn-row" style="margin-top:10px">
+              <button class="btn btn-primary" id="btnStudioToggleHud">⧉ Show Live Overlay</button>
+              <button class="btn btn-accent-soft hidden" id="btnStudioUnlockGhost">🔓 Disable Click-Through Lock</button>
+              <button class="btn btn-ghost" id="btnStudioResetPos">⌖ Snap to Top-Right</button>
+              <button class="btn btn-ghost" id="btnStudioPreviewAlert">🔔 Test Priority Alert Popup</button>
+              <span class="save-msg" id="overlayLiveSaveToast"></span>
+            </div>
+          </div>
+
+          <div class="overlay-preview-stage" id="overlayPreviewStage">
+            <span class="preview-stage-tag">LIVE PREVIEW</span>
+            <div id="overlayMockupCard" class="hud-mockup"></div>
+          </div>
+        </div>
+
+        <div class="settings-studio-grid">
+          <!-- Studio Card 1: Layout Architecture, Size & Anchor -->
+          <div class="card sculpted-card setting-studio-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">ARCHITECTURE &amp; DIMENSIONS</div>
+              <h3>Layout Mode, Scale &amp; Position</h3>
+            </div>
+
+            <div class="setting-block">
+              <label class="ctrl-lbl">Overlay Layout Style</label>
+              <div class="hud-layout-grid" id="hudLayoutCards">
+                <button class="hud-opt-card" data-hlayout="blade">
+                  <strong>━ Blade Bar</strong>
+                  <span>Single-row horizontal top/corner gaming ribbon</span>
+                </button>
+                <button class="hud-opt-card" data-hlayout="compact">
+                  <strong>☰ Compact Stack</strong>
+                  <span>Clean vertical rows with optional bars &amp; sparkline</span>
+                </button>
+                <button class="hud-opt-card active" data-hlayout="gauges">
+                  <strong>⬡ Dual Hex Gauges</strong>
+                  <span>Sculpted CPU &amp; GPU hex gauges + sensor pills</span>
+                </button>
+                <button class="hud-opt-card" data-hlayout="expanded">
+                  <strong>🎛 Command Widget</strong>
+                  <span>Large dual gauges + live graph + 1-click fan dock</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row-2col">
+              <div>
+                <label class="ctrl-lbl">Quick Size Preset</label>
+                <div class="preset-group compact-chips" id="hudSizePresets">
+                  <button class="chip" data-hscale="0.78">XS</button>
+                  <button class="chip" data-hscale="0.90">S</button>
+                  <button class="chip active" data-hscale="1.00">M (100%)</button>
+                  <button class="chip" data-hscale="1.18">L</button>
+                  <button class="chip" data-hscale="1.38">XL</button>
+                </div>
+              </div>
+              <div>
+                <label class="ctrl-lbl">Fine Vector Scale (<span id="lblHudScaleVal">100%</span>)</label>
+                <input type="range" id="rngHudScale" min="70" max="160" step="2" value="100" style="width:100%" />
+              </div>
+            </div>
+
+            <div class="setting-block">
+              <label class="ctrl-lbl">Screen Anchor (or drag overlay anywhere on screen)</label>
+              <div class="preset-group compact-chips" id="hudPosGroup">
+                <button class="chip" data-hpos="top_left">↖ Top-Left</button>
+                <button class="chip" data-hpos="top_center">↑ Top-Center</button>
+                <button class="chip active" data-hpos="top_right">↗ Top-Right</button>
+                <button class="chip" data-hpos="bottom_left">↙ Bottom-Left</button>
+                <button class="chip" data-hpos="bottom_right">↘ Bottom-Right</button>
+                <button class="chip" data-hpos="custom">✥ Free Drag</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Studio Card 2: Visual Style, Glass Opacity & Corner Geometry -->
+          <div class="card sculpted-card setting-studio-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">VISUAL SKIN &amp; GLASSMORPHISM</div>
+              <h3>Theme Skin, Opacity &amp; Geometry</h3>
+            </div>
+
+            <div class="setting-block">
+              <label class="ctrl-lbl">Overlay Visual Skin</label>
+              <div class="hud-style-grid" id="hudStyleCards">
+                <button class="theme-card active" data-hstyle="cyber_glass">
+                  <span class="sw-dots"><i style="background:#0d1322"></i><i style="background:#38bdf8"></i><i style="background:#10b981"></i></span>
+                  <strong>Cyber Glass</strong>
+                </button>
+                <button class="theme-card" data-hstyle="neon_pulse">
+                  <span class="sw-dots"><i style="background:#0c0f20"></i><i style="background:#a855f7"></i><i style="background:#38bdf8"></i></span>
+                  <strong>Neon Pulse</strong>
+                </button>
+                <button class="theme-card" data-hstyle="oled_stealth">
+                  <span class="sw-dots"><i style="background:#000000"></i><i style="background:#22d3ee"></i><i style="background:#a855f7"></i></span>
+                  <strong>OLED Pitch</strong>
+                </button>
+                <button class="theme-card" data-hstyle="esports_minimal">
+                  <span class="sw-dots"><i style="background:transparent;border-style:dashed"></i><i style="background:#38bdf8"></i><i style="background:#34d399"></i></span>
+                  <strong>Esports Clear</strong>
+                </button>
+                <button class="theme-card" data-hstyle="crimson_tactical">
+                  <span class="sw-dots"><i style="background:#160a0f"></i><i style="background:#fb7185"></i><i style="background:#fbbf24"></i></span>
+                  <strong>Crimson</strong>
+                </button>
+                <button class="theme-card" data-hstyle="match_app">
+                  <span class="sw-dots"><i style="background:var(--bg-card)"></i><i style="background:var(--accent)"></i><i style="background:var(--accent-2)"></i></span>
+                  <strong>Sync App</strong>
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row-2col">
+              <div>
+                <label class="ctrl-lbl">Background Opacity (<span id="lblHudOpacityStudio">90%</span>)</label>
+                <input type="range" id="rngHudOpacityStudio" min="45" max="100" step="2" value="90" style="width:100%" />
+              </div>
+              <div>
+                <label class="ctrl-lbl">Corner Radius (<span id="lblHudRadiusStudio">14 px</span>)</label>
+                <input type="range" id="rngHudRadiusStudio" min="0" max="24" step="2" value="14" style="width:100%" />
+              </div>
+            </div>
+
+            <div class="switch-list" style="margin-top:auto">
+              <div class="switch-item">
+                <div>
+                  <strong>Live 60s CPU &amp; GPU Sparkline Graph</strong>
+                  <p>Embed a real-time scrolling dual-trace thermal chart inside the popup</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkHudSparkline" checked /><span></span></label>
+              </div>
+              <div class="switch-item">
+                <div>
+                  <strong>Color-Reactive Thermal Progress Bars</strong>
+                  <p>Show proportional load/temperature bars under CPU &amp; GPU readouts</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkHudBars" checked /><span></span></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Studio Card 3: Granular Information & On-Popup Controls -->
+          <div class="card sculpted-card setting-studio-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">INFORMATION CHANNELS &amp; WIDGETS</div>
+              <h3>Telemetry Sensors Shown on Overlay</h3>
+            </div>
+
+            <div class="hud-toggles-matrix" id="hudSensorToggles">
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowHeader" checked />Brand Header</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowProfileBadge" checked />Active Profile</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowCpuTemp" checked /><i style="background:#38bdf8"></i>CPU Temp</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowCpuLoad" checked /><i style="background:#38bdf8"></i>CPU Load %</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowCpuClock" checked /><i style="background:#38bdf8"></i>CPU GHz</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowCpuPower" checked /><i style="background:#38bdf8"></i>CPU Watts</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowGpuTemp" checked /><i style="background:#10b981"></i>GPU Temp</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowGpuLoad" checked /><i style="background:#10b981"></i>dGPU Load %</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowIgpuLoad" checked /><i style="background:#818cf8"></i>Integrated GPU %</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowGpuClock" /><i style="background:#10b981"></i>GPU MHz</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowGpuPower" checked /><i style="background:#10b981"></i>GPU Watts</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowGpuVram" /><i style="background:#10b981"></i>GPU VRAM</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowFans" checked /><i style="background:#f59e0b"></i>Fan 1/2 RPM</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowNoiseDba" checked /><i style="background:#f59e0b"></i>Noise dBA</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowRam" checked /><i style="background:#a855f7"></i>RAM Usage</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowDiskIo" /><i style="background:#fb7185"></i>NVMe Temp &amp; I/O</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowNetwork" checked /><i style="background:#22d3ee"></i>Network Speed</label>
+              <label class="trace-pill"><input type="checkbox" data-hfield="hudShowBatteryPower" /><i style="background:#eab308"></i>Pkg Watts &amp; AC</label>
+            </div>
+
+            <div class="switch-list" style="margin-top:auto">
+              <div class="switch-item">
+                <div>
+                  <strong>On-Popup Quick Fan &amp; RAM Action Buttons</strong>
+                  <p>Embed 1-click Quiet / Auto / Perf / Boost &amp; RAM Purge buttons right on the popup</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkHudQuickBtns" checked /><span></span></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Studio Card 4: Gaming Features & Priority Thermal Alert Popup -->
+          <div class="card sculpted-card setting-studio-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">GAMING BEHAVIOR &amp; PRIORITY ALERT POPUP</div>
+              <h3>Click-Through Mode &amp; Thermal Alert Style</h3>
+            </div>
+
+            <div class="switch-list">
+              <div class="switch-item">
+                <div>
+                  <strong>Click-Through Ghost Mode (In-Game Lock)</strong>
+                  <p>Mouse clicks pass straight through the overlay into fullscreen games</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkHudClickThrough" /><span></span></label>
+              </div>
+              <div class="switch-item">
+                <div>
+                  <strong>Auto-Show Overlay Under High Thermal Load</strong>
+                  <p>Automatically open overlay when CPU ≥ 85°C, GPU ≥ 78°C, or Stress Test runs</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkHudAutoShow" /><span></span></label>
+              </div>
+            </div>
+
+            <div class="setting-block db-maint-box" style="margin-top:auto">
+              <div class="card-eyebrow" style="margin-bottom:6px">PRIORITY THERMAL ALERT POPUP CUSTOMIZATION</div>
+              <div class="setting-row-2col" style="margin-bottom:8px">
+                <div>
+                  <label class="ctrl-lbl">Alert Screen Corner</label>
+                  <select id="selAlertPosition" class="dark-select" style="width:100%">
+                    <option value="bottom_right">Bottom-Right</option>
+                    <option value="top_right">Top-Right</option>
+                    <option value="top_center">Top-Center</option>
+                    <option value="bottom_left">Bottom-Left</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="ctrl-lbl">Auto-Dismiss Timer</label>
+                  <select id="selAlertDismiss" class="dark-select" style="width:100%">
+                    <option value="0">Stay Until Clicked</option>
+                    <option value="15">Auto-Close in 15s</option>
+                    <option value="30">Auto-Close in 30s</option>
+                    <option value="60">Auto-Close in 60s</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row-2col">
+                <div>
+                  <label class="ctrl-lbl">Alert Popup Scale (<span id="lblAlertScaleVal">100%</span>)</label>
+                  <input type="range" id="rngAlertScale" min="80" max="135" step="5" value="100" style="width:100%" />
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  <span style="font-size:11.6px;color:var(--text-muted)">Alert Chime Sound</span>
+                  <label class="switch"><input type="checkbox" id="chkAlertSound" checked /><span></span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 7: SETTINGS -->
+      <section class="view" id="view-settings">
+        <div class="settings-studio-grid">
+          <div class="card sculpted-card setting-studio-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">APPEARANCE &amp; INTERFACE</div>
+              <h3>Themes, Units &amp; System Tray</h3>
+            </div>
+
+            <div class="setting-block">
+              <label class="ctrl-lbl">Visual Theme (8 Flagship Skins)</label>
+              <div class="theme-swatches" id="themeSwatches">
+                <button class="theme-card active" data-theme-pick="obsidian">
+                  <span class="sw-dots"><i style="background:#080d17"></i><i style="background:#38bdf8"></i><i style="background:#10b981"></i></span>
+                  <strong>Cyber Cobalt</strong>
+                </button>
+                <button class="theme-card" data-theme-pick="crimson">
+                  <span class="sw-dots"><i style="background:#0a090c"></i><i style="background:#ef4444"></i><i style="background:#f59e0b"></i></span>
+                  <strong>Crimson Forge</strong>
+                </button>
+                <button class="theme-card" data-theme-pick="oled">
+                  <span class="sw-dots"><i style="background:#000000"></i><i style="background:#a855f7"></i><i style="background:#22d3ee"></i></span>
+                  <strong>OLED Violet</strong>
+                </button>
+                <button class="theme-card" data-theme-pick="cyberpunk">
+                  <span class="sw-dots"><i style="background:#080614"></i><i style="background:#facc15"></i><i style="background:#06b6d4"></i></span>
+                  <strong>Cyberpunk</strong>
+                </button>
+                <button class="theme-card" data-theme-pick="aurora">
+                  <span class="sw-dots"><i style="background:#061013"></i><i style="background:#2dd4bf"></i><i style="background:#818cf8"></i></span>
+                  <strong>Aurora Mint</strong>
+                </button>
+                <button class="theme-card" data-theme-pick="titanium">
+                  <span class="sw-dots"><i style="background:#0d0f12"></i><i style="background:#eab308"></i><i style="background:#38bdf8"></i></span>
+                  <strong>Titanium Gold</strong>
+                </button>
+                <button class="theme-card" data-theme-pick="sakura">
+                  <span class="sw-dots"><i style="background:#0a0b17"></i><i style="background:#f472b6"></i><i style="background:#60a5fa"></i></span>
+                  <strong>Tokyo Neon</strong>
+                </button>
+                <button class="theme-card" data-theme-pick="daylight">
+                  <span class="sw-dots"><i style="background:#f1f5f9"></i><i style="background:#0284c7"></i><i style="background:#059669"></i></span>
+                  <strong>Arctic Frost</strong>
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row-2col">
+              <div>
+                <label class="ctrl-lbl">Temperature Unit</label>
+                <div class="preset-group" id="tempUnitGroup">
+                  <button class="chip active" data-tunit="C">Celsius (°C)</button>
+                  <button class="chip" data-tunit="F">Fahrenheit (°F)</button>
+                </div>
+              </div>
+              <div>
+                <label class="ctrl-lbl">Throughput Display</label>
+                <div class="preset-group" id="netUnitGroup">
+                  <button class="chip active" data-nunit="auto">Bytes (KB/s • MB/s)</button>
+                  <button class="chip" data-nunit="mbps">Bits (Mbps)</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-row-2col">
+              <div>
+                <label class="ctrl-lbl">System Tray Badge</label>
+                <div class="preset-group" id="trayModeGroup">
+                  <button class="chip active" data-tray="cpu">Live CPU °C</button>
+                  <button class="chip" data-tray="gpu">Live GPU °C</button>
+                  <button class="chip" data-tray="logo">Emblem</button>
+                </div>
+              </div>
+              <div>
+                <label class="ctrl-lbl">Mini-HUD Opacity (<span id="hudOpacityVal">92%</span>)</label>
+                <input type="range" id="inpHudOpacity" min="40" max="100" step="2" value="92" style="width:100%" />
+              </div>
+            </div>
+
+            <div class="setting-block db-maint-box" style="margin-top:auto">
+              <div class="sys-bar-label">
+                <span>Primary Display Refresh Rate</span>
+                <strong id="setDisplayModeLbl">----×---- @ --- Hz</strong>
+              </div>
+              <div class="btn-row" style="margin-top:6px;justify-content:space-between;align-items:center">
+                <div class="preset-group compact-chips" id="setHzGroup"></div>
+                <button class="btn btn-sm btn-ghost" id="btnSetToggleHud">⧉ Toggle In-Game OSD</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card sculpted-card setting-studio-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">DATA RECORDING &amp; STORAGE</div>
+              <h3>Sampling Rate &amp; Retention</h3>
+            </div>
+
+            <div class="setting-block">
+              <label class="ctrl-lbl">Sampling Interval</label>
+              <div class="preset-group" id="intervalPresets">
+                <button class="chip" data-int="500">0.5s</button>
+                <button class="chip" data-int="1000">1 sec</button>
+                <button class="chip active" data-int="2000">2 sec</button>
+                <button class="chip" data-int="5000">5 sec</button>
+                <button class="chip" data-int="10000">10 sec</button>
+                <button class="chip" data-int="-1">Custom...</button>
+              </div>
+              <div class="custom-ret-row hidden" id="customIntRow">
+                <span>Interval (ms):</span>
+                <input type="number" id="customIntMsInput" min="500" max="60000" step="500" value="3000" />
+              </div>
+            </div>
+
+            <div class="setting-block">
+              <label class="ctrl-lbl">History Retention</label>
+              <div class="preset-group" id="retentionPresets">
+                <button class="chip active" data-ret="0">Indefinite (∞)</button>
+                <button class="chip" data-ret="30">30 Days</button>
+                <button class="chip" data-ret="90">90 Days</button>
+                <button class="chip" data-ret="365">1 Year</button>
+                <button class="chip" data-ret="-1">Custom...</button>
+              </div>
+              <div class="custom-ret-row hidden" id="customRetRow">
+                <span>Retain raw samples for:</span>
+                <input type="number" id="customRetDaysInput" min="1" max="3650" value="180" />
+                <span>days</span>
+              </div>
+            </div>
+
+            <div class="setting-block db-maint-box" style="margin-top:auto">
+              <div class="sys-bar-label">
+                <span>Telemetry Database</span>
+                <strong id="settingsDbStatsLabel">-- MB</strong>
+              </div>
+              <div class="btn-row" style="margin-top:6px">
+                <button class="btn btn-sm btn-ghost" id="btnVacuumDb">✨ Compact Database</button>
+                <button class="btn btn-sm btn-ghost" id="btnClearEvents">🧹 Clear Event Log</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card sculpted-card setting-studio-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">ALERTS, AUTOMATION &amp; STARTUP</div>
+              <h3>Thermal Thresholds &amp; System Behavior</h3>
+            </div>
+
+            <div class="switch-list">
+              <div class="switch-item">
+                <div>
+                  <strong>Priority Thermal &amp; Low-Fan Alerts (Works in DND)</strong>
+                  <p>Display actionable overlay with 1-click "Switch to Auto"</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkEnableAlerts" checked /><span></span></label>
+              </div>
+              <div class="thresh-row">
+                <div><span>Critical CPU (°C)</span><input type="number" id="inpCpuAlert" min="70" max="102" value="92" /></div>
+                <div><span>Critical GPU (°C)</span><input type="number" id="inpGpuAlert" min="65" max="95" value="85" /></div>
+              </div>
+
+              <div class="switch-item">
+                <div>
+                  <strong>Power Plan Thermal Guard</strong>
+                  <p>Switch Windows Power Plan to Balanced if CPU exceeds critical limit</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkAutoCoolDown" /><span></span></label>
+              </div>
+              <div class="thresh-row">
+                <div><span>Trigger Limit (°C)</span><input type="number" id="inpAutoCoolTrigger" min="85" max="99" value="97" /></div>
+              </div>
+
+              <div class="switch-item">
+                <div>
+                  <strong>Auto-Balanced on Battery</strong>
+                  <p>Switch Windows Power Plan to Balanced when unplugged</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkAutoBatBalanced" /><span></span></label>
+              </div>
+
+              <div class="switch-item">
+                <div>
+                  <strong>Minimize to System Tray on Close</strong>
+                  <p>Keep background collector active when window closes</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkMinToTray" checked /><span></span></label>
+              </div>
+
+              <div class="switch-item">
+                <div>
+                  <strong>Launch at Windows Sign-In (Silent Administrator)</strong>
+                  <p>Starts automatically in System Tray with full EC &amp; sensor permissions and zero UAC popup</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkStartWithWin" /><span></span></label>
+              </div>
+            </div>
+
+            <div class="settings-actions">
+              <button class="btn btn-primary" id="btnSaveSettings">✓ Apply &amp; Save</button>
+              <span class="save-msg" id="settingsSaveMsg"></span>
+            </div>
+          </div>
+
+          <div class="card sculpted-card setting-studio-card">
+            <div class="card-head-block">
+              <div class="card-eyebrow">UTILITIES, HARDWARE &amp; EXPORTS</div>
+              <h3>Memory Optimizer &amp; System Specification</h3>
+            </div>
+
+            <div class="ram-optimizer-box">
+              <div class="sys-bar-label">
+                <span>Working Set &amp; Standby Cache Optimizer</span>
+                <strong id="settingsRamLabel">-- / -- GB</strong>
+              </div>
+              <div class="therm-bar-track" style="margin:6px 0 9px"><div class="therm-bar-fill sys-fill" id="settingsRamBar" style="width:50%"></div></div>
+              <div class="btn-row" style="align-items:center">
+                <button class="btn btn-sm btn-accent-soft" id="btnSettingsRamClean">⚡ Optimize Memory Now</button>
+                <span id="settingsRamResult" style="font-size:11.5px;color:#34d399"></span>
+              </div>
+            </div>
+
+            <div class="info-kv-list" id="sysHardwareSummary"></div>
+
+            <div class="drives-summary-box" id="settingsDrivesList"></div>
+
+            <div class="setting-block db-maint-box" style="margin-top:8px">
+              <div class="sys-bar-label">
+                <span>Application Updates (Offline by Default)</span>
+                <strong id="updateStatusLabel">v1.0.0 - Offline</strong>
+              </div>
+              <div class="switch-item" style="padding:4px 0">
+                <div>
+                  <strong>Check GitHub Releases on startup</strong>
+                  <p>Opt-in HTTPS check against GitHub Releases (never sends system telemetry)</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkCheckUpdatesOnStartup" /><span></span></label>
+              </div>
+              <div class="btn-row" style="margin-top:6px">
+                <button class="btn btn-sm btn-ghost" id="btnCheckUpdatesNow">↻ Check for Updates</button>
+                <button class="btn btn-sm btn-accent-soft hidden" id="btnOpenReleasePage">⬇ Open Release Page</button>
+              </div>
+            </div>
+
+            <div style="margin-top:auto;padding-top:6px">
+              <div class="btn-row">
+                <button class="btn btn-accent-soft" id="btnExportAll">⬇ Export CSV + JSON + HTML Report</button>
+                <button class="btn btn-ghost" id="btnOpenAppFolder">📂 Open Directory</button>
+                <button class="btn btn-ghost" id="btnOpenSetupWizard">🪄 Setup Wizard</button>
+              </div>
+              <div class="export-result" id="exportResultMsg"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- One-Time First-Run Universal Setup Wizard Modal -->
+  <div class="modal-backdrop hidden" id="setupWizardModal">
+    <div class="modal-card setup-wizard-card">
+      <div class="panel-head">
+        <div>
+          <div class="card-eyebrow">ONE-TIME FIRST-RUN CONFIGURATION</div>
+          <h3>Welcome to CrossSpace</h3>
+        </div>
+        <span class="status-badge info" id="wizHwBadge">Universal Telemetry</span>
+      </div>
+      <p class="panel-sub" id="wizHwSummary" style="margin:2px 0 10px">
+        Detected system configuration will appear here. Configure permissions and units once — you will never be asked again.
+      </p>
+
+      <div class="wiz-section">
+        <div class="wiz-sec-title">1. Hardware Sensor &amp; Permission Level (Asked Once)</div>
+        <div class="wiz-perm-grid">
+          <label class="wiz-option" id="wizOptAdminCard">
+            <input type="radio" name="wizAdminChoice" id="wizRadAdmin" value="grant" />
+            <div>
+              <strong>⚡ Full Hardware Access</strong>
+              <p>Grants 1-time Administrator elevation &amp; registers silent Windows Task Scheduler launch (zero future UAC popups). Unlocks direct EC fan curves, RAPL wattage, and hardware RPM sensors.</p>
+            </div>
+          </label>
+          <label class="wiz-option active" id="wizOptStdCard">
+            <input type="radio" name="wizAdminChoice" id="wizRadStd" value="standard" checked />
+            <div>
+              <strong>🛡 Standard User Mode (Recommended)</strong>
+              <p>Runs safely with WDDM GPU, ACPI thermal zones, RAM, network, and Windows Power Plan controls without requesting Administrator privileges.</p>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="wiz-grid-2">
+        <div class="wiz-section">
+          <div class="wiz-sec-title">2. Display Units</div>
+          <div class="wiz-unit-row">
+            <div>
+              <span>Temperature</span>
+              <select id="wizTempUnit" class="ucb-select">
+                <option value="C">Celsius (°C)</option>
+                <option value="F">Fahrenheit (°F)</option>
+              </select>
+            </div>
+            <div>
+              <span>Network</span>
+              <select id="wizNetUnit" class="ucb-select">
+                <option value="mbps">Mbps / Kbps</option>
+                <option value="auto">MB/s / KB/s</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="wiz-section">
+          <div class="wiz-sec-title">3. Startup &amp; Protection</div>
+          <div class="switch-list">
+            <div class="switch-item">
+              <div><strong>Start with Windows</strong><p>Silent background tray monitoring</p></div>
+              <label class="switch"><input type="checkbox" id="wizStartWithWin" /><span></span></label>
+            </div>
+            <div class="switch-item">
+              <div><strong>Thermal Overheat Alerts</strong><p>Notify on high CPU/GPU temperatures</p></div>
+              <label class="switch"><input type="checkbox" id="wizEnableAlerts" checked /><span></span></label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="wiz-footer">
+        <span class="panel-sub" id="wizStatusMsg">Saved locally. Can be changed anytime in Settings.</span>
+        <div class="btn-row">
+          <button class="btn btn-primary" id="btnFinishSetupWizard">✓ Complete Setup &amp; Launch</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manufacturer Hardware Specifications Modal -->
+  <div class="modal-backdrop hidden" id="specsModal">
+    <div class="modal-card specs-modal-card">
+      <div class="panel-head">
+        <div>
+          <div class="card-eyebrow">MANUFACTURER RATED LIMITS &amp; LIVE HARDWARE TOPOLOGY</div>
+          <h3 id="specsModalTitle">System Hardware Specifications</h3>
+        </div>
+        <button class="btn btn-sm btn-ghost" id="btnCloseSpecsModal">✕ Close</button>
+      </div>
+      <div class="specs-modal-grid" id="specsModalGrid"></div>
+    </div>
+  </div>
+
+  <!-- Session Bookmark Modal -->
+  <div class="modal-backdrop hidden" id="sessionModal">
+    <div class="modal-card">
+      <h3>Start Tagged Session</h3>
+      <p class="panel-sub" style="margin:6px 0 12px">Record a named benchmark or gaming session for side-by-side comparison.</p>
+      <input type="text" id="inpSessionName" placeholder="Session name..." style="width:100%;margin-bottom:12px" />
+      <div class="btn-row" style="justify-content:flex-end">
+        <button class="btn btn-ghost" id="btnCancelSessionModal">Cancel</button>
+        <button class="btn btn-primary" id="btnConfirmStartSession">● Start Session</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

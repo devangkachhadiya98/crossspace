@@ -1,0 +1,24 @@
+# Build artifacts and tool caches
+bin/
+obj/
+artifacts/
+TestResults/
+coverage/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+
+# Runtime telemetry, kernel driver extraction, and browser caches
+*.sys
+*.db
+*.db-wal
+*.db-shm
+webview2_cache/
+data/
+portable-data/
+logs/
+exports/
+*.log
