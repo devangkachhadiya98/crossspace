@@ -33,7 +33,7 @@ jobs:
           --verbosity normal
 
       - name: Upload coverage report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: core-coverage-linux
           path: artifacts/test-results/**/*.cobertura.xml
@@ -65,7 +65,7 @@ jobs:
         run: .\scripts\Publish-Release.ps1 -SkipGuiSmoke
 
       - name: Upload Windows release preview artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: crossspace-win-x64
           path: |
