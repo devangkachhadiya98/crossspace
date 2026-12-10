@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-and-release:
@@ -50,6 +52,13 @@ jobs:
       - name: Build, test, and package installer + portable ZIP
         shell: pwsh
         run: .\scripts\Publish-Release.ps1 -SkipGuiSmoke
+
+      - name: Generate Artifact Attestations
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            artifacts/CrossSpace-Setup-*.exe
+            artifacts/CrossSpace-*-win-x64.zip
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

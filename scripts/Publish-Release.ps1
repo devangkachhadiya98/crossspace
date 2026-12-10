@@ -22,6 +22,7 @@ Push-Location $RepoRoot
 
 $TempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("crossspace-release-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $ArtifactsBuildDir = Join-Path $TempRoot 'build-artifacts'
+$PublishArtifactsDir = Join-Path $TempRoot 'publish-artifacts'
 
 try {
     [xml]$PropsXml = Get-Content (Join-Path $RepoRoot 'Directory.Build.props')
@@ -52,7 +53,10 @@ try {
         -c Release `
         -r win-x64 `
         --self-contained true `
-        --artifacts-path $ArtifactsBuildDir `
+        -p:ContinuousIntegrationBuild=true `
+        -p:DebugType=none `
+        -p:DebugSymbols=false `
+        --artifacts-path $PublishArtifactsDir `
         -o $PublishDir
     if ($LASTEXITCODE -ne 0) { throw "Self-contained publish failed with exit code $LASTEXITCODE." }
 
