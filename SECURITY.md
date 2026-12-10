@@ -22,6 +22,6 @@ CrossSpace is built as an **offline-first**, standard-user desktop application:
 
 Please report suspected security issues privately rather than opening a public GitHub issue:
 
-1. Use GitHub's **Security Advisories -> Report a vulnerability** workflow on this repository (`https://github.com/<your-github-username>/CrossSpace/security/advisories/new`).
+1. Use GitHub's **Security Advisories -> Report a vulnerability** workflow on this repository (`https://github.com/devangkachhadiya98/crossspace/security/advisories/new`).
 2. Include the CrossSpace version, Windows build, reproduction steps, and affected file or subsystem if known.
 3. Expect an initial acknowledgment within 72 hours. Once verified, a fix and release advisory will be coordinated before public disclosure.

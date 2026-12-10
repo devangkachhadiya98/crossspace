@@ -15,7 +15,7 @@
 
 #define MyAppName "CrossSpace"
 #define MyAppPublisher "Devang Kachhadiya"
-#define MyAppURL "https://github.com/<your-github-username>/crossspace"
+#define MyAppURL "https://github.com/devangkachhadiya98/crossspace"
 #define MyAppExeName "CrossSpace.exe"
 #define MyAppMutexName "Local\CrossSpace_SingleInstance_v1"
 

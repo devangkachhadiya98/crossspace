@@ -30,7 +30,7 @@ CrossSpace monitors CPU/GPU thermals, per-core frequencies, dual-GPU WDDM/NVML l
 
 ### Option 1: Windows Installer (Recommended)
 
-Download `CrossSpace-Setup-1.0.0.exe` from the [GitHub Releases](https://github.com/<your-github-username>/crossspace/releases) page:
+Download `CrossSpace-Setup-1.0.0.exe` from the [GitHub Releases](https://github.com/devangkachhadiya98/crossspace/releases) page:
 
 - Installs cleanly to Program Files (or per-user directory) without requiring external `.NET` downloads (self-contained `win-x64`).
 - Optional Desktop icon, Start Menu shortcuts, and opt-in Windows Startup task (unchecked by default).
@@ -54,7 +54,7 @@ Get-FileHash .\CrossSpace-1.0.0-win-x64.zip -Algorithm SHA256
 
 Pre-built GitHub Release binaries are currently **unsigned** (no commercial Authenticode certificate). On another PC:
 
-- **Windows Defender SmartScreen:** If Windows shows *"Windows protected your PC"*, click **More info -> Run anyway** after verifying `SHA256SUMS.txt` or checking the GitHub build provenance (`gh attestation verify CrossSpace-Setup-1.0.0.exe --owner <your-github-username>`).
+- **Windows Defender SmartScreen:** If Windows shows *"Windows protected your PC"*, click **More info -> Run anyway** after verifying `SHA256SUMS.txt` or checking the GitHub build provenance (`gh attestation verify CrossSpace-Setup-1.0.0.exe --owner devangkachhadiya98`).
 - **Windows 11 Smart App Control:** On clean Windows 11 installations with Smart App Control in **Evaluation** or **On** mode, unsigned executables may be blocked outright. In that case, build and run directly from source using `dotnet run --project src/CrossSpace.App/CrossSpace.App.csproj -c Release`.
 - **Driver Posture (Zero WinRing0):** CrossSpace uses `LibreHardwareMonitorLib 0.9.6` (**PawnIO** backend) instead of the legacy `WinRing0` driver (`CVE-2020-14979`). Standard-user telemetry (WMI, NVML, PDH, WDDM) works out of the box without any kernel driver installed.
 

@@ -16,7 +16,7 @@ public sealed class UpdateCheckerTests
     [Fact]
     public async Task RejectsPlaceholderSlugGracefullyWithoutNetworkCall()
     {
-        var result = await UpdateChecker.CheckLatestAsync("1.0.0", UpdateChecker.DefaultRepoSlug);
+        var result = await UpdateChecker.CheckLatestAsync("1.0.0", "<your-github-username>/crossspace");
         Assert.False(result.IsConfigured);
         Assert.False(result.Checked);
         Assert.False(result.UpdateAvailable);

@@ -11,7 +11,7 @@ namespace CrossSpace.Core.Updates;
 /// </summary>
 public static partial class UpdateChecker
 {
-    public const string DefaultRepoSlug = "<your-github-username>/crossspace";
+    public const string DefaultRepoSlug = "devangkachhadiya98/crossspace";
 
     [GeneratedRegex(@"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", RegexOptions.Compiled)]
     private static partial Regex RepoSlugRegex();
