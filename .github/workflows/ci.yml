@@ -7,6 +7,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -55,6 +58,9 @@ jobs:
         run: |
           if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
             choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) {
+              throw "choco install innosetup failed with exit code $LASTEXITCODE."
+            }
           }
 
       - name: Check formatting
@@ -62,7 +68,7 @@ jobs:
 
       - name: Build, test, and package
         shell: pwsh
-        run: .\scripts\Publish-Release.ps1 -SkipGuiSmoke
+        run: .\scripts\Publish-Release.ps1 -SkipGuiSmoke -RequireInstaller
 
       - name: Upload Windows release preview artifacts
         uses: actions/upload-artifact@v4

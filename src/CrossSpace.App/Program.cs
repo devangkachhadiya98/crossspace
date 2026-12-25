@@ -143,7 +143,7 @@ public static class Program
                 try
                 {
                     string passArgs = startMinimized ? "--install-admin --restarting --minimized" : "--install-admin --restarting";
-                    var started = Process.Start(new ProcessStartInfo
+                    using var started = Process.Start(new ProcessStartInfo
                     {
                         FileName = exePath,
                         Arguments = passArgs,
@@ -158,7 +158,7 @@ public static class Program
             }
         }
 
-        if (isAdminNow && !isAutomatedMode)
+        if (isAdminNow && !isAutomatedMode && !paths.IsPortableMode)
         {
             bool enableAutostart = false;
             if (File.Exists(paths.SettingsPath))
@@ -166,7 +166,8 @@ public static class Program
                 try
                 {
                     using var sDoc = JsonDocument.Parse(File.ReadAllText(paths.SettingsPath));
-                    if (sDoc.RootElement.TryGetProperty("StartWithWindows", out var swProp))
+                    if (sDoc.RootElement.TryGetProperty("StartWithWindows", out var swProp)
+                        && swProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     {
                         enableAutostart = swProp.GetBoolean();
                     }
@@ -203,6 +204,7 @@ public static class Program
         using var ipcCts = new CancellationTokenSource();
 
         int exitCode = 0;
+        Task? ipcTask = null;
 
         try
         {
@@ -225,7 +227,7 @@ public static class Program
             {
                 _ = Task.Run(async () =>
                 {
-                    exitCode = await RunSmokeVerificationAsync(wpfApp, trayCtx, paths).ConfigureAwait(false);
+                    Volatile.Write(ref exitCode, await RunSmokeVerificationAsync(wpfApp, trayCtx, paths).ConfigureAwait(false));
                     trayCtx.ExitApplication();
                 });
             }
@@ -233,12 +235,12 @@ public static class Program
             {
                 _ = Task.Run(async () =>
                 {
-                    exitCode = await RunScreenshotCaptureAsync(wpfApp, trayCtx, captureDir!).ConfigureAwait(false);
+                    Volatile.Write(ref exitCode, await RunScreenshotCaptureAsync(wpfApp, trayCtx, captureDir!).ConfigureAwait(false));
                     trayCtx.ExitApplication();
                 });
             }
 
-            _ = Task.Run(() =>
+            ipcTask = Task.Run(() =>
             {
                 WaitHandle[] handles = { showEvent, stopEvent, ipcCts.Token.WaitHandle };
                 while (!ipcCts.IsCancellationRequested)
@@ -261,6 +263,14 @@ public static class Program
         finally
         {
             ipcCts.Cancel();
+            if (ipcTask != null)
+            {
+                try
+                {
+                    ipcTask.Wait(1500);
+                }
+                catch { }
+            }
             if (ownsMutex)
             {
                 try
@@ -279,7 +289,7 @@ public static class Program
             }
         }
 
-        return exitCode;
+        return Volatile.Read(ref exitCode);
     }
 
     private static async Task<int> RunSmokeVerificationAsync(
@@ -287,6 +297,15 @@ public static class Program
         TrayApplicationContext trayCtx,
         CrossSpacePaths paths)
     {
+        string smokeErrorFile = Path.Combine(Path.GetTempPath(), "CrossSpace_LastSmokeError.txt");
+        static JsonDocument ExpectStatus(TrayApplicationContext ctx, string method, string endpoint, string body, int expectedStatus)
+        {
+            var (st, json) = ctx.ApiRouter.HandleInMemoryApi(method, endpoint, body);
+            if (st != expectedStatus)
+                throw new InvalidOperationException($"{method} {endpoint} returned {st} (expected {expectedStatus}): {json}");
+            return JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
+        }
+
         try
         {
             for (int i = 0; i < 60; i++)
@@ -297,6 +316,7 @@ public static class Program
                 if (!string.IsNullOrEmpty(trayCtx.ActiveWindow?.WebViewInitError))
                 {
                     LogFatal(paths.LogsDir, "SmokeTest", new InvalidOperationException(trayCtx.ActiveWindow.WebViewInitError));
+                    File.WriteAllText(smokeErrorFile, $"WebViewInitError: {trayCtx.ActiveWindow.WebViewInitError}");
                     return 2;
                 }
             }
@@ -304,40 +324,221 @@ public static class Program
             if (trayCtx.ActiveWindow?.IsWebViewReady != true)
             {
                 LogFatal(paths.LogsDir, "SmokeTest", new TimeoutException("WebView2 failed to initialize within timeout."));
+                File.WriteAllText(smokeErrorFile, "WebView2 failed to initialize within timeout.");
                 return 3;
             }
 
-            await Task.Delay(1200).ConfigureAwait(false);
+            await Task.Delay(1500).ConfigureAwait(false);
 
-            // Verify API endpoints respond with HTTP 200
-            foreach (string endpoint in new[] { "/api/version", "/api/live", "/api/diagnostics", "/api/sensors", "/api/history" })
+            // 1. Verify GET API endpoints (200) and live telemetry sanity
+            using (var verDoc = ExpectStatus(trayCtx, "GET", "/api/version", "", 200))
             {
-                var (st, json) = trayCtx.ApiRouter.HandleInMemoryApi("GET", endpoint, "");
-                if (st != 200 || string.IsNullOrWhiteSpace(json))
+                var verStr = verDoc.RootElement.GetProperty("version").GetString();
+                if (string.IsNullOrWhiteSpace(verStr))
+                    throw new InvalidOperationException("/api/version returned empty version.");
+                if (!verDoc.RootElement.GetProperty("offlineByDefault").GetBoolean())
+                    throw new InvalidOperationException("/api/version offlineByDefault should be true.");
+            }
+
+            using (var liveDoc = ExpectStatus(trayCtx, "GET", "/api/live", "", 200))
+            {
+                var root = liveDoc.RootElement;
+                string? cpuName = root.GetProperty("identity").GetProperty("cpuName").GetString();
+                if (string.IsNullOrWhiteSpace(cpuName))
+                    throw new InvalidOperationException("/api/live identity.cpuName is empty.");
+
+                var cur = root.GetProperty("current");
+                double cpuTemp = cur.GetProperty("cpuTempC").GetDouble();
+                double ramTotal = cur.GetProperty("ramTotalGb").GetDouble();
+                double gpuPower = cur.GetProperty("gpuPowerW").GetDouble();
+                if (cpuTemp <= 5 || cpuTemp >= 115)
+                    throw new InvalidOperationException($"/api/live cpuTempC out of range: {cpuTemp}");
+                if (ramTotal <= 0)
+                    throw new InvalidOperationException($"/api/live ramTotalGb invalid: {ramTotal}");
+                if (gpuPower < 0 || gpuPower >= 500)
+                    throw new InvalidOperationException($"/api/live gpuPowerW out of range: {gpuPower}");
+                if (root.GetProperty("windowsSchemes").GetArrayLength() == 0)
+                    throw new InvalidOperationException("/api/live windowsSchemes is empty.");
+            }
+
+            using (ExpectStatus(trayCtx, "GET", "/api/diagnostics", "", 200))
+            {
+            }
+            using (var sensDoc = ExpectStatus(trayCtx, "GET", "/api/sensors", "", 200))
+            {
+                if (sensDoc.RootElement.GetProperty("sensors").GetArrayLength() < 8)
+                    throw new InvalidOperationException("/api/sensors returned fewer than 8 sensors.");
+            }
+            using (ExpectStatus(trayCtx, "GET", "/api/history", "", 200))
+            {
+            }
+            using (ExpectStatus(trayCtx, "GET", "/api/settings", "", 200))
+            {
+            }
+            using (ExpectStatus(trayCtx, "GET", "/api/compare?fromA=0&toA=1000&labelA=A&fromB=1000&toB=2000&labelB=B", "", 200))
+            {
+            }
+
+            // 2. Verify HTTP method enforcement (405), validation (400), and 404
+            foreach (string mutPath in new[] { "/api/shutdown", "/api/db/clear-events", "/api/export", "/api/stress/start", "/api/updates/open" })
+            {
+                using (ExpectStatus(trayCtx, "GET", mutPath, "", 405))
                 {
-                    throw new InvalidOperationException($"Endpoint {endpoint} failed with status {st}.");
+                }
+            }
+            using (ExpectStatus(trayCtx, "POST", "/api/stress/start", "{bad", 400))
+            {
+            }
+            using (ExpectStatus(trayCtx, "POST", "/api/updates/open", "{\"url\":\"https://evil.example/x\"}", 400))
+            {
+            }
+            using (ExpectStatus(trayCtx, "POST", "/api/settings", "", 400))
+            {
+            }
+            using (ExpectStatus(trayCtx, "GET", "/api/nonexistent", "", 404))
+            {
+            }
+
+            // 3. Verify mutating POST endpoints round-trip cleanly inside isolated temp dir
+            var settingsSnap = trayCtx.Settings.GetSnapshot();
+            string origUnit = settingsSnap.TempUnit;
+            string toggleBody = JsonSerializer.Serialize(settingsSnap, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            using (var setFNode = JsonDocument.Parse(toggleBody))
+            {
+                var dictF = JsonSerializer.Deserialize<Dictionary<string, object?>>(toggleBody)!;
+                dictF["tempUnit"] = "F";
+                using (var resF = ExpectStatus(trayCtx, "POST", "/api/settings", JsonSerializer.Serialize(dictF), 200))
+                {
+                    if (resF.RootElement.GetProperty("tempUnit").GetString() != "F")
+                        throw new InvalidOperationException("POST /api/settings did not persist tempUnit=F.");
+                }
+                dictF["tempUnit"] = origUnit;
+                using (var resC = ExpectStatus(trayCtx, "POST", "/api/settings", JsonSerializer.Serialize(dictF), 200))
+                {
+                    if (resC.RootElement.GetProperty("tempUnit").GetString() != origUnit)
+                        throw new InvalidOperationException("POST /api/settings did not restore tempUnit.");
                 }
             }
 
-            // Dismiss first-run wizard if visible, cycle every view, and check zero JS runtime errors
+            using (var p1 = ExpectStatus(trayCtx, "POST", "/api/pause", "{\"paused\":true}", 200))
+            {
+                if (!p1.RootElement.GetProperty("paused").GetBoolean())
+                    throw new InvalidOperationException("POST /api/pause true failed.");
+            }
+            using (var p2 = ExpectStatus(trayCtx, "POST", "/api/pause", "{\"paused\":false}", 200))
+            {
+                if (p2.RootElement.GetProperty("paused").GetBoolean())
+                    throw new InvalidOperationException("POST /api/pause false failed.");
+            }
+
+            using (var sr = ExpectStatus(trayCtx, "POST", "/api/sensors/reset", "{}", 200))
+            {
+                if (!sr.RootElement.GetProperty("ok").GetBoolean())
+                    throw new InvalidOperationException("POST /api/sensors/reset failed.");
+            }
+
+            using (ExpectStatus(trayCtx, "POST", "/api/sessions/start", "{\"name\":\"SmokeSession\",\"notes\":\"verify\"}", 200))
+            {
+            }
+            using (ExpectStatus(trayCtx, "POST", "/api/sessions/stop", "{}", 200))
+            {
+            }
+            using (ExpectStatus(trayCtx, "POST", "/api/db/vacuum", "{}", 200))
+            {
+            }
+            using (ExpectStatus(trayCtx, "POST", "/api/db/clear-events", "{}", 200))
+            {
+            }
+
+            using (var expDoc = ExpectStatus(trayCtx, "POST", "/api/export?open=0", "{}", 200))
+            {
+                foreach (string prop in new[] { "csvPath", "jsonReportPath", "htmlReportPath" })
+                {
+                    string? fPath = expDoc.RootElement.GetProperty(prop).GetString();
+                    if (string.IsNullOrWhiteSpace(fPath) || !File.Exists(fPath) || new FileInfo(fPath).Length == 0)
+                        throw new InvalidOperationException($"Export file {prop} missing or empty: {fPath}");
+                }
+            }
+
+            using (ExpectStatus(trayCtx, "POST", "/api/alerts/test", "{}", 200))
+            {
+            }
+            await Task.Delay(350).ConfigureAwait(false);
+            bool alertOpened = await wpfApp.Dispatcher.InvokeAsync(() => trayCtx.ActiveAlertBanner != null);
+            if (!alertOpened)
+                throw new InvalidOperationException("ThermalAlertBannerWindow failed to open on /api/alerts/test.");
+            trayCtx.CloseAlertBannerOnUiThread();
+            await Task.Delay(120).ConfigureAwait(false);
+            bool alertClosed = await wpfApp.Dispatcher.InvokeAsync(() => trayCtx.ActiveAlertBanner == null);
+            if (!alertClosed)
+                throw new InvalidOperationException("ThermalAlertBannerWindow failed to close cleanly.");
+
+            using (var stStart = ExpectStatus(trayCtx, "POST", "/api/stress/start", "{\"mode\":\"cpu_single_ram\",\"durationSec\":5,\"intensityPct\":50,\"autoCoolerBoost\":false}", 200))
+            {
+                if (!stStart.RootElement.GetProperty("started").GetBoolean())
+                    throw new InvalidOperationException("POST /api/stress/start did not start.");
+            }
+            await Task.Delay(1000).ConfigureAwait(false);
+            using (ExpectStatus(trayCtx, "POST", "/api/stress/cancel", "{}", 200))
+            {
+            }
+            bool stressStopped = false;
+            for (int i = 0; i < 40; i++)
+            {
+                await Task.Delay(100).ConfigureAwait(false);
+                using var checkLive = ExpectStatus(trayCtx, "GET", "/api/live", "", 200);
+                if (!checkLive.RootElement.GetProperty("benchmark").GetProperty("running").GetBoolean())
+                {
+                    stressStopped = true;
+                    break;
+                }
+            }
+            if (!stressStopped)
+                throw new InvalidOperationException("Stress test did not stop within 4s after cancel.");
+
+            // 4. Verify WebView2 frontend DOM across all 8 views, themes, specs modal, and zero JS errors
+            async Task EvalJsAsync(string js)
+            {
+                _ = await await wpfApp.Dispatcher.InvokeAsync(() => trayCtx.ActiveWindow!.ExecuteScriptSafeAsync(js));
+            }
+
+            await EvalJsAsync("(() => { const w = document.getElementById('setupWizardModal'); if (w) w.classList.add('hidden'); })()").ConfigureAwait(false);
+            foreach (string view in new[] { "overview", "fans", "graphs", "stress", "diagnostics", "sensors", "overlay", "settings" })
+            {
+                await EvalJsAsync($"if (window.__switchAppView) window.__switchAppView('{view}');").ConfigureAwait(false);
+                await Task.Delay(220).ConfigureAwait(false);
+            }
+
+            // Verify theme switching (daylight -> obsidian)
+            await EvalJsAsync("document.querySelector('#themeSwatches .theme-card[data-theme-pick=\"daylight\"]')?.click();").ConfigureAwait(false);
+            await Task.Delay(150).ConfigureAwait(false);
+            await EvalJsAsync("document.querySelector('#themeSwatches .theme-card[data-theme-pick=\"obsidian\"]')?.click();").ConfigureAwait(false);
+            await Task.Delay(150).ConfigureAwait(false);
+
+            // Verify specs modal opens and populates, then closes
+            await EvalJsAsync("document.getElementById('btnOpenSpecsModal')?.click();").ConfigureAwait(false);
+            await Task.Delay(120).ConfigureAwait(false);
+            string specsCountRaw = await await wpfApp.Dispatcher.InvokeAsync(() =>
+                trayCtx.ActiveWindow!.ExecuteScriptSafeAsync("document.querySelectorAll('#specsModalGrid .spec-pod').length"));
+            int specsCount = int.TryParse(specsCountRaw, out var sc) ? sc : 0;
+            if (specsCount < 3)
+                throw new InvalidOperationException($"Specs modal populated too few pods: {specsCountRaw}");
+            await EvalJsAsync("document.getElementById('btnCloseSpecsModal')?.click();").ConfigureAwait(false);
+
+            await EvalJsAsync("if (window.__switchAppView) window.__switchAppView('overview');").ConfigureAwait(false);
+            await Task.Delay(180).ConfigureAwait(false);
+
             string domReport = await await wpfApp.Dispatcher.InvokeAsync(async () =>
             {
                 var win = trayCtx.ActiveWindow!;
                 return await win.ExecuteScriptSafeAsync(@"
                     (() => {
-                        const wiz = document.getElementById('setupWizardModal');
-                        if (wiz && !wiz.classList.contains('hidden')) wiz.classList.add('hidden');
-
-                        const views = ['overview', 'fans', 'graphs', 'stress', 'diagnostics', 'sensors', 'overlay', 'settings'];
-                        for (const v of views) {
-                            if (window.__switchAppView) window.__switchAppView(v);
-                        }
-                        if (window.__switchAppView) window.__switchAppView('overview');
-
+                        const errs = Array.from(new Set((window.__jsErrors || []).concat(window.__crossspaceErrors || [])));
                         return JSON.stringify({
                             title: document.title,
-                            brandPrefix: document.querySelector('.brand-prefix')?.textContent?.trim(),
-                            jsErrors: window.__crossspaceErrors || []
+                            cpuText: document.getElementById('ovCpuTemp')?.textContent?.trim() || '',
+                            sensorRows: document.querySelectorAll('#allSensorsBody tr').length,
+                            jsErrors: errs
                         });
                     })()").ConfigureAwait(true);
             });
@@ -345,31 +546,48 @@ public static class Program
             string unescaped = JsonSerializer.Deserialize<string>(domReport) ?? "{}";
             using var doc = JsonDocument.Parse(unescaped);
             if (!string.Equals(doc.RootElement.GetProperty("title").GetString(), "CrossSpace", StringComparison.Ordinal))
-            {
                 throw new InvalidOperationException($"Unexpected document title: {unescaped}");
-            }
-
+            if (doc.RootElement.GetProperty("sensorRows").GetInt32() <= 5)
+                throw new InvalidOperationException($"Too few sensor rows rendered: {unescaped}");
             if (doc.RootElement.GetProperty("jsErrors").GetArrayLength() > 0)
-            {
                 throw new InvalidOperationException($"Frontend JS errors detected: {unescaped}");
+
+            // 5. Verify MiniHud across all 4 layouts
+            await wpfApp.Dispatcher.InvokeAsync(() => trayCtx.ToggleMiniHudOnUiThread());
+            await Task.Delay(250).ConfigureAwait(false);
+            foreach (string layout in new[] { "hex", "compact", "blade", "expanded" })
+            {
+                _ = trayCtx.Settings.Update(s => s.HudLayout = layout);
+                await Task.Delay(120).ConfigureAwait(false);
+            }
+            await wpfApp.Dispatcher.InvokeAsync(() => trayCtx.ToggleMiniHudOnUiThread());
+
+            // 6. Verify zero logged errors in fatal.log / collector.log
+            foreach (string logName in new[] { "fatal.log", "collector.log" })
+            {
+                string logPath = Path.Combine(paths.LogsDir, logName);
+                if (File.Exists(logPath) && new FileInfo(logPath).Length > 0)
+                    throw new InvalidOperationException($"Non-empty {logName}: {File.ReadAllText(logPath)}");
             }
 
-            // Verify MiniHud overlay toggles & renders cleanly without throwing
-            await wpfApp.Dispatcher.InvokeAsync(() =>
+            if (File.Exists(smokeErrorFile))
             {
-                trayCtx.ToggleMiniHudOnUiThread();
-            });
-            await Task.Delay(350).ConfigureAwait(false);
-            await wpfApp.Dispatcher.InvokeAsync(() =>
-            {
-                trayCtx.ToggleMiniHudOnUiThread();
-            });
-
+                try
+                {
+                    File.Delete(smokeErrorFile);
+                }
+                catch { }
+            }
             return 0;
         }
         catch (Exception ex)
         {
             LogFatal(paths.LogsDir, "SmokeTest", ex);
+            try
+            {
+                File.WriteAllText(smokeErrorFile, ex.ToString());
+            }
+            catch { }
             return 1;
         }
     }

@@ -22,6 +22,7 @@ public sealed class TelemetryDatabase : IDisposable
     private long _lastSpikeEventMs;
     private long _lastThrottleEventMs;
     private long _lastPruneCheckMs;
+    private bool _disposed;
 
     public string DatabasePath => _dbPath;
 
@@ -39,19 +40,26 @@ public sealed class TelemetryDatabase : IDisposable
         InitializeSchema();
     }
 
+    private SqliteConnection OpenConnection(bool readOnly = false)
+    {
+        var conn = new SqliteConnection(_connString);
+        conn.Open();
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = readOnly
+            ? "PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -2000;"
+            : "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 500;";
+        pragma.ExecuteNonQuery();
+        return conn;
+    }
+
     private void InitializeSchema()
     {
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            using var conn = OpenConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = @"
                 PRAGMA journal_mode = WAL;
-                PRAGMA synchronous = NORMAL;
-                PRAGMA temp_store = MEMORY;
-                PRAGMA cache_size = -2000;
-                PRAGMA wal_autocheckpoint = 500;
 
                 CREATE TABLE IF NOT EXISTS samples (
                     ts INTEGER PRIMARY KEY,
@@ -192,22 +200,75 @@ public sealed class TelemetryDatabase : IDisposable
                 );
             ";
             cmd.ExecuteNonQuery();
+
+            MigrateSchema(conn);
         }
+    }
+
+    private static void MigrateSchema(SqliteConnection conn)
+    {
+        var existingCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var infoCmd = conn.CreateCommand())
+        {
+            infoCmd.CommandText = "PRAGMA table_info(benchmarks);";
+            using var r = infoCmd.ExecuteReader();
+            while (r.Read())
+            {
+                existingCols.Add(r.GetString(1));
+            }
+        }
+
+        (string Name, string Ddl)[] benchmarkCols =
+        {
+            ("start_ts", "INTEGER NOT NULL DEFAULT 0"),
+            ("fan_profile", "TEXT NOT NULL DEFAULT 'Auto'"),
+            ("peak_fan_rpm", "INTEGER NOT NULL DEFAULT 0"),
+            ("peak_cpu_power_w", "REAL NOT NULL DEFAULT 0"),
+            ("peak_gpu_power_w", "REAL NOT NULL DEFAULT 0"),
+            ("peak_combined_w", "REAL NOT NULL DEFAULT 0"),
+            ("throttle_pct", "REAL NOT NULL DEFAULT 0"),
+            ("compute_gflops", "REAL NOT NULL DEFAULT 0"),
+            ("verdict", "TEXT NOT NULL DEFAULT 'PASS'")
+        };
+
+        foreach (var (name, ddl) in benchmarkCols)
+        {
+            if (!existingCols.Contains(name))
+            {
+                using var alter = conn.CreateCommand();
+                alter.CommandText = $"ALTER TABLE benchmarks ADD COLUMN {name} {ddl};";
+                alter.ExecuteNonQuery();
+            }
+        }
+
+        using var verCmd = conn.CreateCommand();
+        verCmd.CommandText = "PRAGMA user_version = 2;";
+        verCmd.ExecuteNonQuery();
     }
 
     public void InsertSample(TelemetrySample s, int retentionDays, bool isMsiHardware = false)
     {
+        string winPlan = s.WindowsPowerPlan ?? "";
+        string winMode = s.WindowsPowerMode ?? "";
+        string msiPlan = s.MsiPowerPlan ?? "";
+        string topProc = s.TopProcess ?? "";
+
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            if (_disposed)
+            {
+                return;
+            }
+
+            using var conn = OpenConnection();
             using var tx = conn.BeginTransaction();
 
+            int rowsInserted;
             using (var cmd = conn.CreateCommand())
             {
                 cmd.Transaction = tx;
                 cmd.CommandText = @"
-                    INSERT OR REPLACE INTO samples (
+                    INSERT OR IGNORE INTO samples (
                         ts, cpu_temp, cpu_load, cpu_clock, cpu_power, cpu_throttle,
                         gpu_temp, gpu_load, gpu_clock, gpu_power, gpu_vram, gpu_throttle,
                         chassis_temp, ssd_temp, ram_used, ram_pct, disk_active,
@@ -239,73 +300,88 @@ public sealed class TelemetryDatabase : IDisposable
                 cmd.Parameters.AddWithValue("$da", s.DiskActivePct);
                 cmd.Parameters.AddWithValue("$bp", s.BatteryPct);
                 cmd.Parameters.AddWithValue("$ac", s.AcOnline ? 1 : 0);
-                cmd.Parameters.AddWithValue("$wp", s.WindowsPowerPlan);
-                cmd.Parameters.AddWithValue("$wm", s.WindowsPowerMode);
-                cmd.Parameters.AddWithValue("$mp", s.MsiPowerPlan);
-                cmd.Parameters.AddWithValue("$tp", s.TopProcess);
+                cmd.Parameters.AddWithValue("$wp", winPlan);
+                cmd.Parameters.AddWithValue("$wm", winMode);
+                cmd.Parameters.AddWithValue("$mp", msiPlan);
+                cmd.Parameters.AddWithValue("$tp", topProc);
                 cmd.Parameters.AddWithValue("$cf", s.CpuFanRpm);
                 cmd.Parameters.AddWithValue("$gf", s.GpuFanRpm);
-                cmd.ExecuteNonQuery();
+                rowsInserted = cmd.ExecuteNonQuery();
             }
 
-            UpsertRollup(conn, tx, "samples_1m", (s.Ts / 60_000L) * 60_000L, s);
-            UpsertRollup(conn, tx, "samples_1h", (s.Ts / 3_600_000L) * 3_600_000L, s);
+            if (rowsInserted > 0)
+            {
+                UpsertRollup(conn, tx, "samples_1m", (s.Ts / 60_000L) * 60_000L, s, winPlan, msiPlan, topProc);
+                UpsertRollup(conn, tx, "samples_1h", (s.Ts / 3_600_000L) * 3_600_000L, s, winPlan, msiPlan, topProc);
+            }
+
+            string nextWinPlan = _lastWinPlan;
+            string nextMsiPlan = _lastMsiPlan;
+            long nextSpikeMs = _lastSpikeEventMs;
+            long nextThrottleMs = _lastThrottleEventMs;
+            long nextPruneMs = _lastPruneCheckMs;
 
             bool trackMsi = isMsiHardware || s.MsiScenarioId > 0;
             if (!string.IsNullOrEmpty(_lastWinPlan))
             {
-                bool winChanged = !string.Equals(_lastWinPlan, s.WindowsPowerPlan, StringComparison.Ordinal);
-                bool msiChanged = trackMsi && !string.Equals(_lastMsiPlan, s.MsiPowerPlan, StringComparison.Ordinal);
+                bool winChanged = !string.Equals(_lastWinPlan, winPlan, StringComparison.Ordinal);
+                bool msiChanged = trackMsi && !string.Equals(_lastMsiPlan, msiPlan, StringComparison.Ordinal);
                 if (winChanged || msiChanged)
                 {
                     string changeMsg = trackMsi
                         ? (winChanged && msiChanged
-                            ? $"Windows: {_lastWinPlan} -> {s.WindowsPowerPlan} | Scenario: {_lastMsiPlan} -> {s.MsiPowerPlan}"
+                            ? $"Windows: {_lastWinPlan} -> {winPlan} | Scenario: {_lastMsiPlan} -> {msiPlan}"
                             : winChanged
-                                ? $"Windows Plan: {_lastWinPlan} -> {s.WindowsPowerPlan} (Scenario: {s.MsiPowerPlan})"
-                                : $"Thermal Profile: {_lastMsiPlan} -> {s.MsiPowerPlan} (Windows: {s.WindowsPowerPlan})")
-                        : $"Windows Plan: {_lastWinPlan} -> {s.WindowsPowerPlan}";
+                                ? $"Windows Plan: {_lastWinPlan} -> {winPlan} (Scenario: {msiPlan})"
+                                : $"Thermal Profile: {_lastMsiPlan} -> {msiPlan} (Windows: {winPlan})")
+                        : $"Windows Plan: {_lastWinPlan} -> {winPlan}";
 
                     InsertEventInternal(conn, tx, s.Ts, "plan_change", "info",
                         "Power Profile Switched", changeMsg,
-                        s.WindowsPowerPlan, s.MsiPowerPlan, s.TopProcess);
+                        winPlan, msiPlan, topProc);
                 }
             }
-            _lastWinPlan = s.WindowsPowerPlan;
-            _lastMsiPlan = s.MsiPowerPlan;
+            nextWinPlan = winPlan;
+            nextMsiPlan = msiPlan;
 
             if ((s.CpuTempC >= 86.0 || s.GpuTempC >= 82.0) && (s.Ts - _lastSpikeEventMs > 60_000L))
             {
-                _lastSpikeEventMs = s.Ts;
+                nextSpikeMs = s.Ts;
                 InsertEventInternal(conn, tx, s.Ts, "thermal_spike",
                     s.CpuTempC >= 93.0 || s.GpuTempC >= 86.0 ? "danger" : "warn",
                     string.Create(Inv, $"Thermal Peak: CPU {s.CpuTempC:F1}°C / GPU {s.GpuTempC:F1}°C"),
-                    string.Create(Inv, $"Clock {s.CpuClockMhz / 1000.0:F2} GHz | Power {s.CpuPowerW:F0}W CPU + {s.GpuPowerW:F0}W GPU | App: {s.TopProcess}"),
-                    s.WindowsPowerPlan, s.MsiPowerPlan, s.TopProcess);
+                    string.Create(Inv, $"Clock {s.CpuClockMhz / 1000.0:F2} GHz | Power {s.CpuPowerW:F0}W CPU + {s.GpuPowerW:F0}W GPU | App: {topProc}"),
+                    winPlan, msiPlan, topProc);
             }
 
             if ((s.CpuThrottling || s.GpuThrottling) && (s.Ts - _lastThrottleEventMs > 45_000L))
             {
-                _lastThrottleEventMs = s.Ts;
+                nextThrottleMs = s.Ts;
                 string target = s.CpuThrottling && s.GpuThrottling ? "CPU & GPU" : s.CpuThrottling ? "CPU" : "GPU";
                 InsertEventInternal(conn, tx, s.Ts, "throttle", "danger",
                     $"{target} Thermal Limit Reached",
-                    string.Create(Inv, $"CPU {s.CpuTempC:F1}°C ({s.CpuClockMhz:F0} MHz) | GPU {s.GpuTempC:F1}°C ({s.GpuThrottleReason}) | App: {s.TopProcess}"),
-                    s.WindowsPowerPlan, s.MsiPowerPlan, s.TopProcess);
+                    string.Create(Inv, $"CPU {s.CpuTempC:F1}°C ({s.CpuClockMhz:F0} MHz) | GPU {s.GpuTempC:F1}°C ({s.GpuThrottleReason}) | App: {topProc}"),
+                    winPlan, msiPlan, topProc);
             }
 
             if (retentionDays > 0 && (s.Ts - _lastPruneCheckMs > 3_600_000L))
             {
-                _lastPruneCheckMs = s.Ts;
+                nextPruneMs = s.Ts;
                 long cutoffMs = s.Ts - (retentionDays * 86_400_000L);
                 using var pruneCmd = conn.CreateCommand();
                 pruneCmd.Transaction = tx;
-                pruneCmd.CommandText = "DELETE FROM samples WHERE ts < $cut; DELETE FROM samples_1m WHERE bucket_ts < $cut;";
+                pruneCmd.CommandText = "DELETE FROM samples WHERE ts < $cut; DELETE FROM samples_1m WHERE bucket_ts < $cut; DELETE FROM samples_1h WHERE bucket_ts < $cut; DELETE FROM events WHERE ts < $cut;";
                 pruneCmd.Parameters.AddWithValue("$cut", cutoffMs);
                 pruneCmd.ExecuteNonQuery();
             }
 
             tx.Commit();
+
+            _lastWinPlan = nextWinPlan;
+            _lastMsiPlan = nextMsiPlan;
+            _lastSpikeEventMs = nextSpikeMs;
+            _lastThrottleEventMs = nextThrottleMs;
+            _lastPruneCheckMs = nextPruneMs;
         }
     }
 
@@ -321,12 +397,16 @@ public sealed class TelemetryDatabase : IDisposable
 
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            if (_disposed)
+            {
+                return 0;
+            }
+
+            using var conn = OpenConnection();
             using var tx = conn.BeginTransaction();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
-            cmd.CommandText = "DELETE FROM samples WHERE ts < $cut; DELETE FROM samples_1m WHERE bucket_ts < $cut;";
+            cmd.CommandText = "DELETE FROM samples WHERE ts < $cut; DELETE FROM samples_1m WHERE bucket_ts < $cut; DELETE FROM samples_1h WHERE bucket_ts < $cut; DELETE FROM events WHERE ts < $cut;";
             cmd.Parameters.AddWithValue("$cut", cutoffMs);
             int affected = cmd.ExecuteNonQuery();
             tx.Commit();
@@ -334,7 +414,7 @@ public sealed class TelemetryDatabase : IDisposable
         }
     }
 
-    private static void UpsertRollup(SqliteConnection conn, SqliteTransaction tx, string table, long bucketTs, TelemetrySample s)
+    private static void UpsertRollup(SqliteConnection conn, SqliteTransaction tx, string table, long bucketTs, TelemetrySample s, string winPlan, string msiPlan, string topProc)
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
@@ -392,9 +472,9 @@ public sealed class TelemetryDatabase : IDisposable
         cmd.Parameters.AddWithValue("$st", s.SsdTempC);
         cmd.Parameters.AddWithValue("$rp", s.RamLoadPct);
         cmd.Parameters.AddWithValue("$da", s.DiskActivePct);
-        cmd.Parameters.AddWithValue("$wp", s.WindowsPowerPlan);
-        cmd.Parameters.AddWithValue("$mp", s.MsiPowerPlan);
-        cmd.Parameters.AddWithValue("$tp", s.TopProcess);
+        cmd.Parameters.AddWithValue("$wp", winPlan);
+        cmd.Parameters.AddWithValue("$mp", msiPlan);
+        cmd.Parameters.AddWithValue("$tp", topProc);
         cmd.Parameters.AddWithValue("$cf", s.CpuFanRpm);
         cmd.Parameters.AddWithValue("$gf", s.GpuFanRpm);
         cmd.ExecuteNonQuery();
@@ -404,8 +484,12 @@ public sealed class TelemetryDatabase : IDisposable
     {
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            if (_disposed)
+            {
+                return;
+            }
+
+            using var conn = OpenConnection();
             using var tx = conn.BeginTransaction();
             InsertEventInternal(conn, tx, ts, eventType, severity, title, detail, winPlan, msiPlan, topProc);
             tx.Commit();
@@ -423,22 +507,37 @@ public sealed class TelemetryDatabase : IDisposable
             INSERT INTO events (ts, event_type, severity, title, detail, win_plan, msi_plan, top_proc)
             VALUES ($ts, $et, $sev, $ti, $de, $wp, $mp, $tp);";
         cmd.Parameters.AddWithValue("$ts", ts);
-        cmd.Parameters.AddWithValue("$et", eventType);
-        cmd.Parameters.AddWithValue("$sev", severity);
-        cmd.Parameters.AddWithValue("$ti", title);
-        cmd.Parameters.AddWithValue("$de", detail);
-        cmd.Parameters.AddWithValue("$wp", winPlan);
-        cmd.Parameters.AddWithValue("$mp", msiPlan);
-        cmd.Parameters.AddWithValue("$tp", topProc);
+        cmd.Parameters.AddWithValue("$et", eventType ?? "");
+        cmd.Parameters.AddWithValue("$sev", severity ?? "");
+        cmd.Parameters.AddWithValue("$ti", title ?? "");
+        cmd.Parameters.AddWithValue("$de", detail ?? "");
+        cmd.Parameters.AddWithValue("$wp", winPlan ?? "");
+        cmd.Parameters.AddWithValue("$mp", msiPlan ?? "");
+        cmd.Parameters.AddWithValue("$tp", topProc ?? "");
         cmd.ExecuteNonQuery();
     }
 
     public void InsertBenchmark(BenchmarkRunRecord b)
     {
+        string mode = b.Mode ?? "cpu_multi";
+        string winPlan = b.WinPlan ?? "";
+        string msiPlan = b.MsiPlan ?? "";
+        string notes = b.Notes ?? "";
+        double effPkCpuW = b.PeakCpuPowerW > 0 ? b.PeakCpuPowerW : b.AvgLoadCpuPowerW;
+        double effPkGpuW = b.PeakGpuPowerW > 0 ? b.PeakGpuPowerW : b.AvgGpuPowerW;
+        double effPkCombW = b.PeakCombinedW > 0 ? b.PeakCombinedW : Math.Round(effPkCpuW + effPkGpuW, 1);
+        string cooldownTxt = b.CooldownDropC >= 0
+            ? string.Create(Inv, $"-{b.CooldownDropC:F1}°C")
+            : string.Create(Inv, $"+{Math.Abs(b.CooldownDropC):F1}°C");
+
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            if (_disposed)
+            {
+                return;
+            }
+
+            using var conn = OpenConnection();
             using var tx = conn.BeginTransaction();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -460,10 +559,10 @@ public sealed class TelemetryDatabase : IDisposable
                 );";
             cmd.Parameters.AddWithValue("$ts", b.Ts);
             cmd.Parameters.AddWithValue("$sts", b.StartTs > 0 ? b.StartTs : (b.Ts - b.DurationSec * 1000L));
-            cmd.Parameters.AddWithValue("$md", b.Mode);
+            cmd.Parameters.AddWithValue("$md", mode);
             cmd.Parameters.AddWithValue("$dur", b.DurationSec);
-            cmd.Parameters.AddWithValue("$wp", b.WinPlan);
-            cmd.Parameters.AddWithValue("$mp", b.MsiPlan);
+            cmd.Parameters.AddWithValue("$wp", winPlan);
+            cmd.Parameters.AddWithValue("$mp", msiPlan);
             cmd.Parameters.AddWithValue("$fp", string.IsNullOrWhiteSpace(b.FanProfileUsed) ? "Auto" : b.FanProfileUsed);
             cmd.Parameters.AddWithValue("$pfr", b.PeakFanRpm);
             cmd.Parameters.AddWithValue("$sc", b.StartCpuTempC);
@@ -471,41 +570,46 @@ public sealed class TelemetryDatabase : IDisposable
             cmd.Parameters.AddWithValue("$ac", b.AvgLoadCpuTempC);
             cmd.Parameters.AddWithValue("$clk", b.AvgLoadCpuClockMhz);
             cmd.Parameters.AddWithValue("$pwr", b.AvgLoadCpuPowerW);
-            cmd.Parameters.AddWithValue("$pcpwr", b.PeakCpuPowerW > 0 ? b.PeakCpuPowerW : b.AvgLoadCpuPowerW);
+            cmd.Parameters.AddWithValue("$pcpwr", effPkCpuW);
             cmd.Parameters.AddWithValue("$cdc", b.Cooldown15sCpuTempC);
             cmd.Parameters.AddWithValue("$cdd", b.CooldownDropC);
             cmd.Parameters.AddWithValue("$sgc", b.StartGpuTempC);
             cmd.Parameters.AddWithValue("$pgc", b.PeakGpuTempC);
             cmd.Parameters.AddWithValue("$agp", b.AvgGpuPowerW);
-            cmd.Parameters.AddWithValue("$pgp", b.PeakGpuPowerW > 0 ? b.PeakGpuPowerW : b.AvgGpuPowerW);
-            cmd.Parameters.AddWithValue("$pcomb", b.PeakCombinedW > 0 ? b.PeakCombinedW : (b.PeakCpuPowerW + b.PeakGpuPowerW));
+            cmd.Parameters.AddWithValue("$pgp", effPkGpuW);
+            cmd.Parameters.AddWithValue("$pcomb", effPkCombW);
             cmd.Parameters.AddWithValue("$agc", b.AvgGpuClockMhz);
             cmd.Parameters.AddWithValue("$cdg", b.Cooldown15sGpuTempC);
             cmd.Parameters.AddWithValue("$thp", b.ThrottlePct);
             cmd.Parameters.AddWithValue("$gfl", b.ComputeGflops);
             cmd.Parameters.AddWithValue("$vrd", string.IsNullOrWhiteSpace(b.Verdict) ? "PASS" : b.Verdict);
             cmd.Parameters.AddWithValue("$scr", b.Score);
-            cmd.Parameters.AddWithValue("$nt", b.Notes);
+            cmd.Parameters.AddWithValue("$nt", notes);
             cmd.ExecuteNonQuery();
 
             InsertEventInternal(conn, tx, b.Ts, "benchmark", "info",
-                string.Create(Inv, $"Stress Test ({b.Mode}) Finished - Score {b.Score}/100"),
-                string.Create(Inv, $"Peak CPU {b.PeakCpuTempC:F1}°C | Peak GPU {b.PeakGpuTempC:F1}°C ({b.AvgGpuPowerW:F0}W) | 15s Cooldown -{b.CooldownDropC:F1}°C"),
-                b.WinPlan, b.MsiPlan, "Stress Lab");
+                string.Create(Inv, $"Stress Test ({mode}) Finished - Score {b.Score}/100"),
+                string.Create(Inv, $"Peak CPU {b.PeakCpuTempC:F1}°C | Peak GPU {b.PeakGpuTempC:F1}°C ({b.AvgGpuPowerW:F0}W) | 15s Cooldown {cooldownTxt}"),
+                winPlan, msiPlan, "Stress Lab");
             tx.Commit();
         }
     }
 
     public RecordingSession StartSession(string name, string winPlan, string msiPlan, string notes = "")
     {
+        string safeWinPlan = winPlan ?? "";
+        string safeMsiPlan = msiPlan ?? "";
+        string safeNotes = notes ?? "";
+
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
             using (var closeCmd = conn.CreateCommand())
             {
+                closeCmd.Transaction = tx;
                 closeCmd.CommandText = "UPDATE sessions SET end_ts = $now WHERE end_ts = 0;";
                 closeCmd.Parameters.AddWithValue("$now", now);
                 closeCmd.ExecuteNonQuery();
@@ -516,16 +620,18 @@ public sealed class TelemetryDatabase : IDisposable
                 : name.Trim();
 
             using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
             cmd.CommandText = @"
                 INSERT INTO sessions (name, start_ts, end_ts, win_plan, msi_plan, notes)
                 VALUES ($n, $st, 0, $wp, $mp, $nt);
                 SELECT last_insert_rowid();";
             cmd.Parameters.AddWithValue("$n", cleanName);
             cmd.Parameters.AddWithValue("$st", now);
-            cmd.Parameters.AddWithValue("$wp", winPlan);
-            cmd.Parameters.AddWithValue("$mp", msiPlan);
-            cmd.Parameters.AddWithValue("$nt", notes);
+            cmd.Parameters.AddWithValue("$wp", safeWinPlan);
+            cmd.Parameters.AddWithValue("$mp", safeMsiPlan);
+            cmd.Parameters.AddWithValue("$nt", safeNotes);
             long id = Convert.ToInt64(cmd.ExecuteScalar() ?? 0L, Inv);
+            tx.Commit();
 
             return new RecordingSession
             {
@@ -533,9 +639,9 @@ public sealed class TelemetryDatabase : IDisposable
                 Name = cleanName,
                 StartTs = now,
                 EndTs = 0,
-                WinPlan = winPlan,
-                MsiPlan = msiPlan,
-                Notes = notes
+                WinPlan = safeWinPlan,
+                MsiPlan = safeMsiPlan,
+                Notes = safeNotes
             };
         }
     }
@@ -544,8 +650,7 @@ public sealed class TelemetryDatabase : IDisposable
     {
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            using var conn = OpenConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "UPDATE sessions SET end_ts = $now WHERE end_ts = 0;";
             cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -556,8 +661,7 @@ public sealed class TelemetryDatabase : IDisposable
     public List<RecordingSession> GetSessions(int limit = 30)
     {
         var list = new List<RecordingSession>();
-        using var conn = new SqliteConnection(_connString);
-        conn.Open();
+        using var conn = OpenConnection(readOnly: true);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT id, name, start_ts, end_ts, win_plan, msi_plan, notes FROM sessions ORDER BY start_ts DESC LIMIT $lim;";
         cmd.Parameters.AddWithValue("$lim", limit);
@@ -587,11 +691,10 @@ public sealed class TelemetryDatabase : IDisposable
 
         var sum = new WindowMetricsSummary { Label = label, FromTs = fromTs, ToTs = toTs };
 
-        using var conn = new SqliteConnection(_connString);
-        conn.Open();
+        using var conn = OpenConnection(readOnly: true);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
-            SELECT cpu_temp, gpu_temp, cpu_clock, cpu_power, gpu_power, win_plan, msi_plan, cpu_fan_rpm
+            SELECT cpu_temp, gpu_temp, cpu_clock, cpu_power, gpu_power, win_plan, msi_plan, cpu_fan_rpm, gpu_fan_rpm
             FROM samples WHERE ts >= $f AND ts <= $t ORDER BY ts ASC;";
         cmd.Parameters.AddWithValue("$f", fromTs);
         cmd.Parameters.AddWithValue("$t", toTs);
@@ -601,55 +704,136 @@ public sealed class TelemetryDatabase : IDisposable
         double cSum = 0, gSum = 0, clkSum = 0, cpSum = 0, gpSum = 0, cwSum = 0;
         int cwN = 0, over85Cnt = 0;
         long fanSum = 0;
+        int fanCnt = 0;
         var planCounts = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
+        using (var r = cmd.ExecuteReader())
         {
-            double ct = r.GetDouble(0), gt = r.GetDouble(1);
-            double cp = r.GetDouble(3);
-            cpuTemps.Add(ct);
-            gpuTemps.Add(gt);
-            cSum += ct;
-            gSum += gt;
-            clkSum += r.GetDouble(2);
-            cpSum += cp;
-            gpSum += r.GetDouble(4);
-            if (cp > 8.0)
+            while (r.Read())
             {
-                cwSum += ct / cp;
-                cwN++;
+                double ct = r.GetDouble(0), gt = r.GetDouble(1);
+                double cp = r.GetDouble(3);
+                cpuTemps.Add(ct);
+                gpuTemps.Add(gt);
+                cSum += ct;
+                gSum += gt;
+                clkSum += r.GetDouble(2);
+                cpSum += cp;
+                gpSum += r.GetDouble(4);
+                if (cp > 8.0)
+                {
+                    cwSum += ct / cp;
+                    cwN++;
+                }
+                if (ct >= 85.0)
+                    over85Cnt++;
+                int cFan = r.IsDBNull(7) ? 0 : r.GetInt32(7);
+                int gFan = r.IsDBNull(8) ? 0 : r.GetInt32(8);
+                int maxFan = Math.Max(cFan, gFan);
+                if (maxFan > 0)
+                {
+                    fanSum += maxFan;
+                    fanCnt++;
+                }
+                string wp = r.GetString(5);
+                string mp = r.GetString(6);
+                string pk = string.IsNullOrWhiteSpace(mp) || mp == wp ? wp : $"{wp} / {mp}";
+                planCounts[pk] = planCounts.GetValueOrDefault(pk) + 1;
             }
-            if (ct >= 85.0)
-                over85Cnt++;
-            fanSum += r.IsDBNull(7) ? 0 : r.GetInt32(7);
-            string wp = r.GetString(5);
-            string mp = r.GetString(6);
-            string pk = string.IsNullOrWhiteSpace(mp) || mp == wp ? wp : $"{wp} / {mp}";
-            planCounts[pk] = planCounts.GetValueOrDefault(pk) + 1;
         }
 
         int n = cpuTemps.Count;
-        sum.SampleCount = n;
         if (n == 0)
         {
+            string rollupTable = (toTs - fromTs) <= 86_400_000L * 45 ? "samples_1m" : "samples_1h";
+            using var rCmd = conn.CreateCommand();
+            rCmd.CommandText = $@"
+                SELECT cpu_temp_avg, gpu_temp_avg, cpu_clock_avg, cpu_power_avg, gpu_power_avg, win_plan, msi_plan, cpu_fan_avg, gpu_fan_avg, cpu_temp_max, gpu_temp_max, cnt
+                FROM {rollupTable}
+                WHERE bucket_ts >= $f AND bucket_ts <= $t
+                ORDER BY bucket_ts ASC;";
+            rCmd.Parameters.AddWithValue("$f", fromTs);
+            rCmd.Parameters.AddWithValue("$t", toTs);
+            double rMaxCpu = 0, rMaxGpu = 0;
+            long totalWeight = 0;
+            using var rr = rCmd.ExecuteReader();
+            while (rr.Read())
+            {
+                int w = Math.Max(1, rr.GetInt32(11));
+                double ct = rr.GetDouble(0), gt = rr.GetDouble(1);
+                double cp = rr.GetDouble(3);
+                cpuTemps.Add(ct);
+                gpuTemps.Add(gt);
+                cSum += ct * w;
+                gSum += gt * w;
+                clkSum += rr.GetDouble(2) * w;
+                cpSum += cp * w;
+                gpSum += rr.GetDouble(4) * w;
+                if (cp > 8.0)
+                {
+                    cwSum += (ct / cp) * w;
+                    cwN += w;
+                }
+                if (ct >= 85.0)
+                    over85Cnt += w;
+                double maxFan = Math.Max(rr.IsDBNull(7) ? 0 : rr.GetDouble(7), rr.IsDBNull(8) ? 0 : rr.GetDouble(8));
+                if (maxFan > 0)
+                {
+                    fanSum += (long)Math.Round(maxFan * w);
+                    fanCnt += w;
+                }
+                if (rr.GetDouble(9) > rMaxCpu)
+                    rMaxCpu = rr.GetDouble(9);
+                if (rr.GetDouble(10) > rMaxGpu)
+                    rMaxGpu = rr.GetDouble(10);
+                string wp = rr.GetString(5);
+                string mp = rr.GetString(6);
+                string pk = string.IsNullOrWhiteSpace(mp) || mp == wp ? wp : $"{wp} / {mp}";
+                planCounts[pk] = planCounts.GetValueOrDefault(pk) + w;
+                totalWeight += w;
+            }
+
+            if (totalWeight > 0)
+            {
+                cpuTemps.Sort();
+                gpuTemps.Sort();
+                int rn = cpuTemps.Count;
+                int rp95 = Math.Clamp((int)Math.Ceiling(rn * 0.95) - 1, 0, rn - 1);
+                sum.SampleCount = totalWeight;
+                sum.DurationMinutes = Math.Round((totalWeight * Math.Max(0.5, intervalMs / 1000.0)) / 60.0, 1);
+                sum.AvgCpuC = Math.Round(cSum / totalWeight, 1);
+                sum.P95CpuC = Math.Round(cpuTemps[rp95], 1);
+                sum.MaxCpuC = Math.Round(Math.Max(cpuTemps[^1], rMaxCpu), 1);
+                sum.AvgGpuC = Math.Round(gSum / totalWeight, 1);
+                sum.P95GpuC = Math.Round(gpuTemps[rp95], 1);
+                sum.MaxGpuC = Math.Round(Math.Max(gpuTemps[^1], rMaxGpu), 1);
+                sum.AvgClockGhz = Math.Round((clkSum / totalWeight) / 1000.0, 2);
+                sum.AvgCpuPowerW = Math.Round(cpSum / totalWeight, 1);
+                sum.AvgGpuPowerW = Math.Round(gpSum / totalWeight, 1);
+                sum.AvgCpuCPerWatt = Math.Round(cwN > 0 ? cwSum / cwN : 0, 2);
+                sum.AvgFanRpm = fanCnt > 0 ? (int)Math.Round(fanSum / (double)fanCnt) : 0;
+                sum.Over85Pct = Math.Round(over85Cnt * 100.0 / totalWeight, 1);
+                sum.DominantPlans = planCounts.OrderByDescending(kv => kv.Value).First().Key;
+            }
             return sum;
         }
 
+        sum.SampleCount = n;
         cpuTemps.Sort();
         gpuTemps.Sort();
-        sum.DurationMinutes = Math.Round((n * Math.Max(1.0, intervalMs / 1000.0)) / 60.0, 1);
+        int p95Idx = Math.Clamp((int)Math.Ceiling(n * 0.95) - 1, 0, n - 1);
+        sum.DurationMinutes = Math.Round((n * Math.Max(0.5, intervalMs / 1000.0)) / 60.0, 1);
         sum.AvgCpuC = Math.Round(cSum / n, 1);
-        sum.P95CpuC = Math.Round(cpuTemps[Math.Min(n - 1, (int)(n * 0.95))], 1);
+        sum.P95CpuC = Math.Round(cpuTemps[p95Idx], 1);
         sum.MaxCpuC = Math.Round(cpuTemps[^1], 1);
         sum.AvgGpuC = Math.Round(gSum / n, 1);
-        sum.P95GpuC = Math.Round(gpuTemps[Math.Min(n - 1, (int)(n * 0.95))], 1);
+        sum.P95GpuC = Math.Round(gpuTemps[p95Idx], 1);
         sum.MaxGpuC = Math.Round(gpuTemps[^1], 1);
         sum.AvgClockGhz = Math.Round((clkSum / n) / 1000.0, 2);
         sum.AvgCpuPowerW = Math.Round(cpSum / n, 1);
         sum.AvgGpuPowerW = Math.Round(gpSum / n, 1);
         sum.AvgCpuCPerWatt = Math.Round(cwN > 0 ? cwSum / cwN : 0, 2);
-        sum.AvgFanRpm = (int)Math.Round(fanSum / (double)n);
+        sum.AvgFanRpm = fanCnt > 0 ? (int)Math.Round(fanSum / (double)fanCnt) : 0;
         sum.Over85Pct = Math.Round(over85Cnt * 100.0 / n, 1);
         sum.DominantPlans = planCounts.OrderByDescending(kv => kv.Value).First().Key;
         return sum;
@@ -657,8 +841,7 @@ public sealed class TelemetryDatabase : IDisposable
 
     public (string Resolution, List<TelemetrySample> Points, List<ThermalEventItem> Events) QueryHistory(long fromTs, long toTs, int maxPoints = 850)
     {
-        using var conn = new SqliteConnection(_connString);
-        conn.Open();
+        using var conn = OpenConnection(readOnly: true);
 
         long evFromTs = fromTs;
         if (toTs <= 0)
@@ -668,7 +851,12 @@ public sealed class TelemetryDatabase : IDisposable
         if (fromTs <= 0)
         {
             using var minCmd = conn.CreateCommand();
-            minCmd.CommandText = "SELECT COALESCE(MIN(ts), 0) FROM samples;";
+            minCmd.CommandText = @"
+                SELECT COALESCE(MIN(t), 0) FROM (
+                    SELECT MIN(ts) AS t FROM samples
+                    UNION ALL
+                    SELECT MIN(bucket_ts) AS t FROM samples_1h
+                ) WHERE t IS NOT NULL AND t > 0;";
             long minTs = Convert.ToInt64(minCmd.ExecuteScalar() ?? 0L, Inv);
             fromTs = minTs > 0 ? minTs : Math.Max(1L, toTs - 60_000L);
             evFromTs = minTs > 0 ? minTs : 0L;
@@ -730,6 +918,8 @@ public sealed class TelemetryDatabase : IDisposable
         {
             string table = spanMs <= 86_400_000L * 45 ? "samples_1m" : "samples_1h";
             resolution = table == "samples_1m" ? "1m_rollup" : "1h_rollup";
+            long bucketMs = table == "samples_1m" ? 60_000L : 3_600_000L;
+            long alignedFrom = (fromTs / bucketMs) * bucketMs;
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $@"
                 SELECT bucket_ts, cpu_temp_avg, cpu_temp_max, cpu_load_avg, cpu_clock_avg, cpu_power_avg, cpu_throttle_cnt,
@@ -739,7 +929,7 @@ public sealed class TelemetryDatabase : IDisposable
                 FROM {table}
                 WHERE bucket_ts >= $from AND bucket_ts <= $to
                 ORDER BY bucket_ts ASC;";
-            cmd.Parameters.AddWithValue("$from", fromTs - 3_600_000L);
+            cmd.Parameters.AddWithValue("$from", alignedFrom);
             cmd.Parameters.AddWithValue("$to", toTs);
             using var r = cmd.ExecuteReader();
             while (r.Read())
@@ -806,42 +996,60 @@ public sealed class TelemetryDatabase : IDisposable
 
     private static List<TelemetrySample> DownsamplePreservingPeaks(List<TelemetrySample> src, int maxPoints)
     {
-        if (src.Count <= maxPoints || maxPoints < 20)
+        int limit = Math.Max(2, maxPoints);
+        if (src.Count <= limit)
         {
             return src;
         }
 
-        var result = new List<TelemetrySample>(maxPoints + 2);
-        double bucketSize = (double)src.Count / (maxPoints / 2.0);
-        int idx = 0;
+        int numBuckets = Math.Max(1, limit / 2);
+        var result = new List<TelemetrySample>(limit);
 
-        while (idx < src.Count)
+        for (int b = 0; b < numBuckets; b++)
         {
-            int end = Math.Min(src.Count, (int)Math.Ceiling(idx + bucketSize));
-            if (end <= idx)
-                end = idx + 1;
-
-            TelemetrySample avgSample = src[idx];
-            TelemetrySample peakSample = src[idx];
-            double maxHeat = src[idx].CpuTempC + src[idx].GpuTempC * 0.7;
-
-            for (int i = idx + 1; i < end; i++)
+            int start = (int)((long)b * src.Count / numBuckets);
+            int end = (int)((long)(b + 1) * src.Count / numBuckets);
+            if (end <= start)
             {
-                double h = src[i].CpuTempC + src[i].GpuTempC * 0.7;
-                if (h > maxHeat || src[i].CpuThrottling || src[i].GpuThrottling)
+                continue;
+            }
+
+            TelemetrySample firstSample = src[start];
+            TelemetrySample peakSample = src[start];
+            double maxHeat = firstSample.CpuTempC + firstSample.GpuTempC * 0.7;
+
+            TelemetrySample? throttleSample = (firstSample.CpuThrottling || firstSample.GpuThrottling) ? firstSample : null;
+            double maxThrottleHeat = throttleSample != null ? maxHeat : double.MinValue;
+
+            for (int i = start + 1; i < end; i++)
+            {
+                var cur = src[i];
+                double h = cur.CpuTempC + cur.GpuTempC * 0.7;
+                if (h > maxHeat)
                 {
                     maxHeat = h;
-                    peakSample = src[i];
+                    peakSample = cur;
+                }
+                if ((cur.CpuThrottling || cur.GpuThrottling) && h > maxThrottleHeat)
+                {
+                    maxThrottleHeat = h;
+                    throttleSample = cur;
                 }
             }
 
-            result.Add(avgSample);
-            if (!ReferenceEquals(avgSample, peakSample) && peakSample.Ts != avgSample.Ts)
+            if (throttleSample != null && !ReferenceEquals(throttleSample, peakSample) && throttleSample.Ts != peakSample.Ts)
             {
                 result.Add(peakSample);
+                result.Add(throttleSample);
             }
-
-            idx = end;
+            else
+            {
+                result.Add(firstSample);
+                if (!ReferenceEquals(firstSample, peakSample) && peakSample.Ts != firstSample.Ts)
+                {
+                    result.Add(peakSample);
+                }
+            }
         }
 
         result.Sort((a, b) => a.Ts.CompareTo(b.Ts));
@@ -851,8 +1059,7 @@ public sealed class TelemetryDatabase : IDisposable
     public List<ThermalEventItem> GetRecentEvents(int limit = 30)
     {
         var list = new List<ThermalEventItem>();
-        using var conn = new SqliteConnection(_connString);
-        conn.Open();
+        using var conn = OpenConnection(readOnly: true);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             SELECT id, ts, event_type, severity, title, detail, win_plan, msi_plan, top_proc
@@ -880,8 +1087,7 @@ public sealed class TelemetryDatabase : IDisposable
     public List<BenchmarkRunRecord> GetBenchmarks(int limit = 25)
     {
         var list = new List<BenchmarkRunRecord>();
-        using var conn = new SqliteConnection(_connString);
-        conn.Open();
+        using var conn = OpenConnection(readOnly: true);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             SELECT id, ts, mode, duration_sec, win_plan, msi_plan,
@@ -947,38 +1153,41 @@ public sealed class TelemetryDatabase : IDisposable
         return list;
     }
 
-    public SqliteConnection OpenReadConnection()
-    {
-        var c = new SqliteConnection(_connString);
-        c.Open();
-        return c;
-    }
+    public SqliteConnection OpenReadConnection() => OpenConnection(readOnly: true);
 
     public double GetDatabaseSizeMb()
     {
+        long bytes = 0;
         try
         {
-            long bytes = 0;
             if (File.Exists(_dbPath))
                 bytes += new FileInfo(_dbPath).Length;
-            if (File.Exists(_dbPath + "-wal"))
-                bytes += new FileInfo(_dbPath + "-wal").Length;
-            return Math.Round(bytes / (1024.0 * 1024.0), 2);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+        try
         {
-            return 0;
+            string walPath = _dbPath + "-wal";
+            if (File.Exists(walPath))
+                bytes += new FileInfo(walPath).Length;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+        return Math.Round(bytes / (1024.0 * 1024.0), 2);
     }
 
     public string ExportCsv(long fromTs, long toTs, string exportDir)
     {
         Directory.CreateDirectory(exportDir);
-        string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", Inv);
+        string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", Inv);
         string filePath = Path.Combine(exportDir, $"CrossSpace_Telemetry_{stamp}.csv");
+        int suffix = 1;
+        while (File.Exists(filePath))
+        {
+            filePath = Path.Combine(exportDir, $"CrossSpace_Telemetry_{stamp}_{suffix++}.csv");
+        }
 
-        using var conn = new SqliteConnection(_connString);
-        conn.Open();
+        using var conn = OpenConnection(readOnly: true);
         if (fromTs <= 0)
             fromTs = 0;
         if (toTs <= 0)
@@ -1003,7 +1212,7 @@ public sealed class TelemetryDatabase : IDisposable
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
-            string iso = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", Inv);
+            string iso = DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)).ToLocalTime().ToString("yyyy-MM-ddTHH:mm:sszzz", Inv);
             sw.WriteLine(string.Join(",",
                 iso,
                 r.GetDouble(1).ToString("F1", Inv),
@@ -1073,7 +1282,10 @@ public sealed class TelemetryDatabase : IDisposable
             sb.AppendLine("<div class='card'><h2>Stress &amp; Baseline Benchmark Runs</h2><table><thead><tr><th>Mode</th><th>Profiles</th><th>Peak CPU</th><th>Peak GPU</th><th>Sustained Clock</th><th>15s Cooldown</th><th>Score</th></tr></thead><tbody>");
             foreach (var b in diag.Benchmarks)
             {
-                sb.AppendLine(string.Create(Inv, $"<tr><td>{enc(b.Mode)}</td><td>{enc(b.WinPlan)} / {enc(b.MsiPlan)}</td><td>{b.PeakCpuTempC:F1} °C</td><td>{b.PeakGpuTempC:F1} °C ({b.AvgGpuPowerW:F0} W)</td><td>{b.AvgLoadCpuClockMhz / 1000.0:F2} GHz</td><td>-{b.CooldownDropC:F1} °C</td><td>{b.Score}/100</td></tr>"));
+                string cdTxt = b.CooldownDropC >= 0
+                    ? string.Create(Inv, $"-{b.CooldownDropC:F1} °C")
+                    : string.Create(Inv, $"+{Math.Abs(b.CooldownDropC):F1} °C");
+                sb.AppendLine(string.Create(Inv, $"<tr><td>{enc(b.Mode)}</td><td>{enc(b.WinPlan)} / {enc(b.MsiPlan)}</td><td>{b.PeakCpuTempC:F1} °C</td><td>{b.PeakGpuTempC:F1} °C ({b.AvgGpuPowerW:F0} W)</td><td>{b.AvgLoadCpuClockMhz / 1000.0:F2} GHz</td><td>{cdTxt}</td><td>{b.Score}/100</td></tr>"));
             }
             sb.AppendLine("</tbody></table></div>");
         }
@@ -1084,12 +1296,13 @@ public sealed class TelemetryDatabase : IDisposable
     }
 
     /// <summary>
-    /// Sanitizes string cells against CSV formula injection (=, +, -, @, tab, CR) and quotes RFC 4180 delimiters.
+    /// Sanitizes string cells against CSV formula injection (=, +, -, @, tab, CR, LF, leading whitespace) and quotes RFC 4180 delimiters.
     /// </summary>
     public static string EscapeCsvField(string? value)
     {
         string s = value ?? "";
-        if (s.Length > 0 && s[0] is '=' or '+' or '-' or '@' or '\t' or '\r')
+        if (s.Length > 0 && (s[0] is '=' or '+' or '-' or '@' or '\t' or '\r' or '\n'
+            || (s.TrimStart() is { Length: > 0 } trimmed && trimmed[0] is '=' or '+' or '-' or '@')))
         {
             s = "'" + s;
         }
@@ -1106,8 +1319,12 @@ public sealed class TelemetryDatabase : IDisposable
     {
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            if (_disposed)
+            {
+                return;
+            }
+
+            using var conn = OpenConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;";
             cmd.ExecuteNonQuery();
@@ -1118,8 +1335,12 @@ public sealed class TelemetryDatabase : IDisposable
     {
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            if (_disposed)
+            {
+                return;
+            }
+
+            using var conn = OpenConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "DELETE FROM events;";
             cmd.ExecuteNonQuery();
@@ -1130,8 +1351,12 @@ public sealed class TelemetryDatabase : IDisposable
     {
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            if (_disposed)
+            {
+                return;
+            }
+
+            using var conn = OpenConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "DELETE FROM benchmarks WHERE id = $id;";
             cmd.Parameters.AddWithValue("$id", id);
@@ -1143,8 +1368,12 @@ public sealed class TelemetryDatabase : IDisposable
     {
         lock (_writeLock)
         {
-            using var conn = new SqliteConnection(_connString);
-            conn.Open();
+            if (_disposed)
+            {
+                return;
+            }
+
+            using var conn = OpenConnection();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "DELETE FROM benchmarks;";
             cmd.ExecuteNonQuery();
@@ -1153,6 +1382,28 @@ public sealed class TelemetryDatabase : IDisposable
 
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
+        lock (_writeLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+
+            try
+            {
+                using var conn = new SqliteConnection(_connString);
+                conn.Open();
+                try
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
+                    cmd.ExecuteNonQuery();
+                }
+                catch { }
+                SqliteConnection.ClearPool(conn);
+            }
+            catch { }
+        }
     }
 }

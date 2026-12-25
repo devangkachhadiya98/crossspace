@@ -39,6 +39,26 @@ public sealed class LocalApiServer : IDisposable
         PropertyNameCaseInsensitive = true
     };
 
+    private static readonly JsonSerializerOptions IndentedJsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true
+    };
+
+    private static (int StatusCode, string Json) MethodNotAllowed()
+        => (405, "{\"error\":\"Method not allowed\"}");
+
+    private static bool FanSettingsChanged(AppSettings a, AppSettings b)
+        => !string.Equals(a.FanMode, b.FanMode, StringComparison.OrdinalIgnoreCase)
+           || a.MsiScenarioMode != b.MsiScenarioMode
+           || a.ManualCpuFanPct != b.ManualCpuFanPct
+           || a.ManualGpuFanPct != b.ManualGpuFanPct
+           || a.SyncFanWithPowerPlan != b.SyncFanWithPowerPlan
+           || !a.CustomCpuTemps.SequenceEqual(b.CustomCpuTemps)
+           || !a.CustomCpuDuties.SequenceEqual(b.CustomCpuDuties)
+           || !a.CustomGpuTemps.SequenceEqual(b.CustomGpuTemps)
+           || !a.CustomGpuDuties.SequenceEqual(b.CustomGpuDuties);
+
     public string RootDir => _paths.RootDir;
 
     public LocalApiServer(
@@ -126,6 +146,8 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/updates/check":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     var res = UpdateChecker.CheckLatestAsync(GetAppVersionString(), UpdateChecker.DefaultRepoSlug)
                         .GetAwaiter().GetResult();
                     return (200, JsonSerializer.Serialize(res, JsonOpts));
@@ -133,17 +155,19 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/updates/open":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     string releaseUrl = "";
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("url", out var uProp))
+                        if (doc.RootElement.TryGetProperty("url", out var uProp) && uProp.ValueKind == JsonValueKind.String)
                         {
                             releaseUrl = uProp.GetString() ?? "";
                         }
                     }
 
-                    if (!UpdateChecker.IsAllowedReleaseUrl(releaseUrl))
+                    if (!UpdateChecker.IsAllowedReleaseUrl(releaseUrl, UpdateChecker.DefaultRepoSlug))
                     {
                         return (400, JsonSerializer.Serialize(new
                         {
@@ -154,7 +178,8 @@ public sealed class LocalApiServer : IDisposable
 
                     try
                     {
-                        Process.Start(new ProcessStartInfo { FileName = releaseUrl, UseShellExecute = true });
+                        var safeUri = new Uri(releaseUrl.Trim(), UriKind.Absolute);
+                        using var _ = Process.Start(new ProcessStartInfo { FileName = safeUri.AbsoluteUri, UseShellExecute = true });
                         return (200, JsonSerializer.Serialize(new
                         {
                             ok = true
@@ -175,6 +200,7 @@ public sealed class LocalApiServer : IDisposable
                     _ = _collector.RefreshLiveNetworkThroughput();
                     _collector.PollExternalPowerAndFanSync();
                     var cur = _collector.LatestSample ?? _collector.Collect();
+                    var settingsSnap = _settings.GetSnapshot();
                     var sessions = _db.GetSessions(10);
                     long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     var fanState = _collector.FanController.BuildStateSnapshot(
@@ -182,7 +208,7 @@ public sealed class LocalApiServer : IDisposable
                         cur.GpuTempC,
                         cur.WindowsPowerPlan,
                         cur.MsiPowerPlan,
-                        _settings.Current.SyncFanWithPowerPlan);
+                        settingsSnap.SyncFanWithPowerPlan);
 
                     var payload = new
                     {
@@ -191,7 +217,7 @@ public sealed class LocalApiServer : IDisposable
                         sessionSamples = _getSessionSamplesRecorded(),
                         miniHudOpen = _isMiniHudOpen(),
                         identity = _collector.Identity,
-                        settings = _settings.Current,
+                        settings = settingsSnap,
                         fanControl = fanState,
                         current = cur,
                         liveBuffer = _getLiveBuffer(),
@@ -210,11 +236,13 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/display/hz":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     int hz = 60;
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("hz", out var hzP))
+                        if (doc.RootElement.TryGetProperty("hz", out var hzP) && hzP.ValueKind == JsonValueKind.Number)
                             hz = hzP.GetInt32();
                     }
                     var (ok, msg, info) = SystemQuickControls.SetDisplayRefreshRate(hz);
@@ -228,11 +256,13 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/display/brightness":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     int pct = 70;
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("pct", out var pProp))
+                        if (doc.RootElement.TryGetProperty("pct", out var pProp) && pProp.ValueKind == JsonValueKind.Number)
                             pct = pProp.GetInt32();
                     }
                     var (ok, curPct) = SystemQuickControls.SetPanelBrightness(pct);
@@ -246,11 +276,13 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/system/tool":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     string tool = "";
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("tool", out var tP))
+                        if (doc.RootElement.TryGetProperty("tool", out var tP) && tP.ValueKind == JsonValueKind.String)
                             tool = tP.GetString() ?? "";
                     }
                     bool ok = SystemQuickControls.LaunchSystemTool(tool);
@@ -262,11 +294,13 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/msi/scenario":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     int scenarioId = 2;
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("id", out var idP))
+                        if (doc.RootElement.TryGetProperty("id", out var idP) && idP.ValueKind == JsonValueKind.Number)
                             scenarioId = idP.GetInt32();
                     }
 
@@ -282,14 +316,16 @@ public sealed class LocalApiServer : IDisposable
                         out _, out _, out ecBoostNow, out _, out ecShiftNow);
                     var livePlans = PowerPlanTracker.ReadCurrent(gotEc ? ecShiftNow : (byte)0, isMsi);
 
-                    var cfg = _settings.Current;
-                    cfg.MsiScenarioMode = livePlans.MsiScenarioId;
-                    bool keepExplicitCustom = cfg.FanMode is "manual" or "custom";
-                    if (!keepExplicitCustom)
+                    bool keepExplicitCustom = false;
+                    var saved = _settings.Update(cfg =>
                     {
-                        cfg.FanMode = (gotEc && ecBoostNow) ? "cooler_boost" : "auto";
-                    }
-                    var saved = _settings.Update(cfg);
+                        cfg.MsiScenarioMode = livePlans.MsiScenarioId;
+                        keepExplicitCustom = scenarioId == 5 && cfg.FanMode is "manual" or "custom";
+                        if (!keepExplicitCustom)
+                        {
+                            cfg.FanMode = (gotEc && ecBoostNow) ? "cooler_boost" : "auto";
+                        }
+                    });
 
                     _collector.AcknowledgeLocalPowerOrFanChange(
                         livePlans.MsiScenarioId,
@@ -327,35 +363,38 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/fans/apply":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     var cur = _collector.LatestSample ?? _collector.Collect();
-                    var cfg = _settings.Current;
-                    bool syncScenario = false;
+                    FanControlRequest? req = null;
                     if (!string.IsNullOrWhiteSpace(body))
                     {
-                        var req = JsonSerializer.Deserialize<FanControlRequest>(body, CaseInsensitiveOpts);
-                        if (req != null)
-                        {
-                            syncScenario = req.SyncScenario;
-                            if (!string.IsNullOrWhiteSpace(req.Mode))
-                                cfg.FanMode = req.Mode;
-                            if (req.ManualCpuPct.HasValue)
-                                cfg.ManualCpuFanPct = req.ManualCpuPct.Value;
-                            if (req.ManualGpuPct.HasValue)
-                                cfg.ManualGpuFanPct = req.ManualGpuPct.Value;
-                            if (req.CustomCpuDuties is { Length: 6 })
-                                cfg.CustomCpuDuties = req.CustomCpuDuties;
-                            if (req.CustomGpuDuties is { Length: 6 })
-                                cfg.CustomGpuDuties = req.CustomGpuDuties;
-                            if (req.CustomCpuTemps is { Length: 6 })
-                                cfg.CustomCpuTemps = req.CustomCpuTemps;
-                            if (req.CustomGpuTemps is { Length: 6 })
-                                cfg.CustomGpuTemps = req.CustomGpuTemps;
-                        }
+                        req = JsonSerializer.Deserialize<FanControlRequest>(body, CaseInsensitiveOpts);
                     }
 
-                    string targetMode = (cfg.FanMode ?? "auto").ToLowerInvariant();
+                    bool syncScenario = req?.SyncScenario ?? false;
+                    var preCfg = _settings.GetSnapshot();
+                    if (req != null)
+                    {
+                        if (!string.IsNullOrWhiteSpace(req.Mode))
+                            preCfg.FanMode = req.Mode;
+                        if (req.ManualCpuPct.HasValue)
+                            preCfg.ManualCpuFanPct = req.ManualCpuPct.Value;
+                        if (req.ManualGpuPct.HasValue)
+                            preCfg.ManualGpuFanPct = req.ManualGpuPct.Value;
+                        if (req.CustomCpuDuties is { Length: 6 })
+                            preCfg.CustomCpuDuties = req.CustomCpuDuties;
+                        if (req.CustomGpuDuties is { Length: 6 })
+                            preCfg.CustomGpuDuties = req.CustomGpuDuties;
+                        if (req.CustomCpuTemps is { Length: 6 })
+                            preCfg.CustomCpuTemps = req.CustomCpuTemps;
+                        if (req.CustomGpuTemps is { Length: 6 })
+                            preCfg.CustomGpuTemps = req.CustomGpuTemps;
+                    }
 
-                    if (syncScenario && isMsi && cfg.SyncFanWithPowerPlan &&
+                    string targetMode = (preCfg.FanMode ?? "auto").ToLowerInvariant();
+
+                    if (syncScenario && isMsi && preCfg.SyncFanWithPowerPlan &&
                         targetMode is "silent" or "auto" or "balanced" or "performance")
                     {
                         int mappedScenario = targetMode switch
@@ -367,9 +406,11 @@ public sealed class LocalApiServer : IDisposable
                         _ = PowerPlanTracker.ApplyMsiScenarioBidirectional(mappedScenario, _collector.FanController);
                         _ = _collector.FanController.TryReadHardwareEcStatus(out _, out _, out _, out _, out byte ecShift);
                         var livePlans = PowerPlanTracker.ReadCurrent(ecShift, isMsiHardware: true);
-                        cfg.MsiScenarioMode = livePlans.MsiScenarioId;
-                        cfg.FanMode = "auto";
-                        var savedRibbon = _settings.Update(cfg);
+                        var savedRibbon = _settings.Update(cfg =>
+                        {
+                            cfg.MsiScenarioMode = livePlans.MsiScenarioId;
+                            cfg.FanMode = "auto";
+                        });
                         _collector.AcknowledgeLocalPowerOrFanChange(livePlans.MsiScenarioId, false, livePlans.WindowsPlan);
                         _collector.FanController.SyncPassiveFromExternalChange(
                             "auto",
@@ -391,7 +432,7 @@ public sealed class LocalApiServer : IDisposable
                         }, JsonOpts));
                     }
 
-                    var saved = _settings.Update(cfg);
+                    var saved = _settings.Update(preCfg);
                     _collector.AcknowledgeLocalPowerOrFanChange(coolerBoost: targetMode == "cooler_boost");
                     _ = _collector.FanController.ApplyFromSettings(saved, cur.WindowsPowerPlan, cur.MsiPowerPlan, writeToEc: isMsi);
                     var fresh = _collector.Collect();
@@ -409,10 +450,10 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/fans/auto":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     var cur = _collector.LatestSample ?? _collector.Collect();
-                    var cfg = _settings.Current;
-                    cfg.FanMode = "auto";
-                    var saved = _settings.Update(cfg);
+                    var saved = _settings.Update(cfg => cfg.FanMode = "auto");
                     _collector.AcknowledgeLocalPowerOrFanChange(coolerBoost: false);
                     _ = _collector.FanController.ApplyFromSettings(saved, cur.WindowsPowerPlan, cur.MsiPowerPlan, writeToEc: isMsi);
                     var fresh = _collector.Collect();
@@ -430,11 +471,15 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/fans/coolerboost":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     var cur = _collector.LatestSample ?? _collector.Collect();
-                    var cfg = _settings.Current;
-                    bool enableBoost = cfg.FanMode != "cooler_boost" && !cur.CoolerBoostActive;
-                    cfg.FanMode = enableBoost ? "cooler_boost" : "auto";
-                    var saved = _settings.Update(cfg);
+                    bool enableBoost = false;
+                    var saved = _settings.Update(cfg =>
+                    {
+                        enableBoost = cfg.FanMode != "cooler_boost" && !cur.CoolerBoostActive;
+                        cfg.FanMode = enableBoost ? "cooler_boost" : "auto";
+                    });
                     _collector.AcknowledgeLocalPowerOrFanChange(coolerBoost: enableBoost);
                     _ = _collector.FanController.ApplyFromSettings(saved, cur.WindowsPowerPlan, cur.MsiPowerPlan, writeToEc: isMsi);
                     var fresh = _collector.Collect();
@@ -452,6 +497,8 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/alerts/test":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     var cur = _collector.LatestSample ?? _collector.Collect();
                     _triggerAlertBannerAction(
                         "High Temperature Thermal Alert (Preview)",
@@ -482,7 +529,7 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/diagnostics":
                 {
-                    var rep = _diagnostics.BuildReport(_settings.Current.SamplingIntervalMs);
+                    var rep = _diagnostics.BuildReport(_settings.GetSnapshot().SamplingIntervalMs);
                     return (200, JsonSerializer.Serialize(rep, JsonOpts));
                 }
 
@@ -498,6 +545,8 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/sensors/reset":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _collector.ResetMinMax();
                     return (200, JsonSerializer.Serialize(new
                     {
@@ -507,12 +556,16 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/ram/optimize":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     var res = MemoryOptimizer.OptimizeNow();
                     return (200, JsonSerializer.Serialize(res, JsonOpts));
                 }
 
             case "/api/db/vacuum":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _db.VacuumDatabase();
                     return (200, JsonSerializer.Serialize(new
                     {
@@ -523,6 +576,8 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/db/clear-events":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _db.ClearEvents();
                     return (200, JsonSerializer.Serialize(new
                     {
@@ -532,11 +587,13 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/benchmarks/delete":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     long id = 0;
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("id", out var idP))
+                        if (doc.RootElement.TryGetProperty("id", out var idP) && idP.ValueKind == JsonValueKind.Number)
                             id = idP.GetInt64();
                     }
                     if (id > 0)
@@ -551,6 +608,8 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/benchmarks/clear":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _db.ClearBenchmarks();
                     _benchmark.RefreshLastResult();
                     return (200, JsonSerializer.Serialize(new
@@ -562,11 +621,13 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/pause":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     bool next = !_getPaused();
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("paused", out var pProp))
+                        if (doc.RootElement.TryGetProperty("paused", out var pProp) && pProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
                             next = pProp.GetBoolean();
                     }
                     _setPaused(next);
@@ -580,16 +641,25 @@ public sealed class LocalApiServer : IDisposable
             case "/api/stress/start":
             case "/api/benchmark/start":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     var req = new StressStartRequest();
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         try
                         {
                             var parsed = JsonSerializer.Deserialize<StressStartRequest>(body, CaseInsensitiveOpts);
-                            if (parsed != null)
-                                req = parsed;
+                            if (parsed == null)
+                                return (400, "{\"error\":\"Invalid stress request payload\"}");
+                            req = parsed;
                         }
-                        catch { }
+                        catch (JsonException ex)
+                        {
+                            return (400, JsonSerializer.Serialize(new
+                            {
+                                error = $"Invalid stress request JSON: {ex.Message}"
+                            }, JsonOpts));
+                        }
                     }
                     bool started = _benchmark.StartStress(req);
                     return (200, JsonSerializer.Serialize(new
@@ -602,6 +672,8 @@ public sealed class LocalApiServer : IDisposable
             case "/api/stress/cancel":
             case "/api/benchmark/cancel":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _benchmark.Cancel();
                     return (200, JsonSerializer.Serialize(new
                     {
@@ -611,23 +683,26 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/power/activate":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("guid", out var gProp))
+                        if (doc.RootElement.TryGetProperty("guid", out var gProp) && gProp.ValueKind == JsonValueKind.String)
                         {
                             bool ok = PowerPlanTracker.ActivateWindowsScheme(gProp.GetString() ?? "");
                             var plans = PowerPlanTracker.ReadCurrent(_collector.FanController.LastEcShiftByte, isMsi);
                             _collector.AcknowledgeLocalPowerOrFanChange(winPlan: plans.WindowsPlan);
                             var cur = _collector.Collect();
-                            if (_settings.Current.FanMode == "auto")
+                            var settingsSnap = _settings.GetSnapshot();
+                            if (settingsSnap.FanMode == "auto")
                             {
                                 _collector.FanController.SyncPassiveFromExternalChange(
                                     "auto",
                                     cur.CoolerBoostActive,
                                     cur.WindowsPowerPlan,
                                     cur.MsiPowerPlan,
-                                    _settings.Current.SyncFanWithPowerPlan,
+                                    settingsSnap.SyncFanWithPowerPlan,
                                     $"Windows Power | {cur.WindowsPowerPlan}");
                             }
                             return (200, JsonSerializer.Serialize(new
@@ -636,7 +711,7 @@ public sealed class LocalApiServer : IDisposable
                                 windowsSchemes = PowerPlanTracker.ListWindowsSchemes(),
                                 msiScenarios = PowerPlanTracker.ListMsiScenarios(_collector.FanController.LastEcShiftByte, isMsi),
                                 fanControl = _collector.FanController.BuildStateSnapshot(
-                                    cur.CpuTempC, cur.GpuTempC, cur.WindowsPowerPlan, cur.MsiPowerPlan, _settings.Current.SyncFanWithPowerPlan),
+                                    cur.CpuTempC, cur.GpuTempC, cur.WindowsPowerPlan, cur.MsiPowerPlan, settingsSnap.SyncFanWithPowerPlan),
                                 current = cur
                             }, JsonOpts));
                         }
@@ -646,6 +721,8 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/minihud/toggle":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _toggleMiniHudAction();
                     return (200, JsonSerializer.Serialize(new
                     {
@@ -656,14 +733,16 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/sessions/start":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     string name = "";
                     string notes = "";
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.TryGetProperty("name", out var nP))
+                        if (doc.RootElement.TryGetProperty("name", out var nP) && nP.ValueKind == JsonValueKind.String)
                             name = nP.GetString() ?? "";
-                        if (doc.RootElement.TryGetProperty("notes", out var ntP))
+                        if (doc.RootElement.TryGetProperty("notes", out var ntP) && ntP.ValueKind == JsonValueKind.String)
                             notes = ntP.GetString() ?? "";
                     }
                     var cur = _collector.LatestSample ?? _collector.Collect();
@@ -678,6 +757,8 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/sessions/stop":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _db.StopActiveSession();
                     return (200, JsonSerializer.Serialize(new
                     {
@@ -696,7 +777,7 @@ public sealed class LocalApiServer : IDisposable
                     long tB = q.TryGetValue("tob", out var tbS) && long.TryParse(tbS, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tb) ? tb : 0;
                     string lB = q.GetValueOrDefault("labelb", "Window B");
 
-                    int iv = _settings.Current.SamplingIntervalMs;
+                    int iv = _settings.GetSnapshot().SamplingIntervalMs;
                     var winA = _db.ComputeWindowSummary(fA, tA, lA, iv);
                     var winB = _db.ComputeWindowSummary(fB, tB, lB, iv);
                     return (200, JsonSerializer.Serialize(new
@@ -708,42 +789,48 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/settings":
                 {
-                    if (method == "POST" && !string.IsNullOrWhiteSpace(body))
+                    if (method == "POST")
                     {
-                        var incoming = JsonSerializer.Deserialize<AppSettings>(body, CaseInsensitiveOpts);
-                        if (incoming != null)
+                        if (!string.IsNullOrWhiteSpace(body))
                         {
-                            var saved = _settings.Update(incoming);
-                            var cur = _collector.LatestSample ?? _collector.Collect();
-                            _ = _collector.FanController.ApplyFromSettings(saved, cur.WindowsPowerPlan, cur.MsiPowerPlan, writeToEc: isMsi);
-                            return (200, JsonSerializer.Serialize(saved, JsonOpts));
+                            var prev = _settings.GetSnapshot();
+                            var incoming = JsonSerializer.Deserialize<AppSettings>(body, CaseInsensitiveOpts);
+                            if (incoming != null)
+                            {
+                                var saved = _settings.Update(incoming);
+                                if (FanSettingsChanged(prev, saved))
+                                {
+                                    var cur = _collector.LatestSample ?? _collector.Collect();
+                                    _ = _collector.FanController.ApplyFromSettings(saved, cur.WindowsPowerPlan, cur.MsiPowerPlan, writeToEc: isMsi);
+                                }
+                                return (200, JsonSerializer.Serialize(saved, JsonOpts));
+                            }
                         }
+                        return (400, "{\"error\":\"Invalid settings payload\"}");
                     }
-                    return (200, JsonSerializer.Serialize(_settings.Current, JsonOpts));
+                    return (200, JsonSerializer.Serialize(_settings.GetSnapshot(), JsonOpts));
                 }
 
             case "/api/export":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     long fromTs = q.TryGetValue("from", out var fStr) && long.TryParse(fStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var f) ? f : 0;
                     long toTs = q.TryGetValue("to", out var tStr) && long.TryParse(tStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var t) ? t : 0;
                     bool openExplorer = !q.TryGetValue("open", out var oStr) || oStr != "0";
 
                     _paths.EnsureDirectories();
                     string csvPath = _db.ExportCsv(fromTs, toTs, _paths.ExportsDir);
-                    var diag = _diagnostics.BuildReport(_settings.Current.SamplingIntervalMs);
+                    var diag = _diagnostics.BuildReport(_settings.GetSnapshot().SamplingIntervalMs);
                     string jsonReportPath = Path.ChangeExtension(csvPath, ".diagnostics.json");
-                    File.WriteAllText(jsonReportPath, JsonSerializer.Serialize(diag, new JsonSerializerOptions
-                    {
-                        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                        WriteIndented = true
-                    }));
+                    File.WriteAllText(jsonReportPath, JsonSerializer.Serialize(diag, IndentedJsonOpts));
                     string htmlReportPath = TelemetryDatabase.ExportHtmlReport(csvPath, _collector.Identity, diag);
 
                     if (openExplorer)
                     {
                         try
                         {
-                            Process.Start("explorer.exe", $"/select,\"{htmlReportPath}\"");
+                            using var _ = Process.Start("explorer.exe", $"/select,\"{htmlReportPath}\"");
                         }
                         catch { }
                     }
@@ -759,10 +846,12 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/open-folder":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _paths.EnsureDirectories();
                     try
                     {
-                        Process.Start("explorer.exe", $"\"{_paths.RootDir}\"");
+                        using var _ = Process.Start("explorer.exe", $"\"{_paths.RootDir}\"");
                     }
                     catch { }
                     return (200, JsonSerializer.Serialize(new
@@ -774,12 +863,9 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/elevate":
                 {
-                    var cfg = _settings.Current;
-                    if (cfg.AdminElevationDeclined)
-                    {
-                        cfg.AdminElevationDeclined = false;
-                        _ = _settings.Update(cfg);
-                    }
+                    if (method != "POST")
+                        return MethodNotAllowed();
+                    _ = _settings.Update(cfg => cfg.AdminElevationDeclined = false);
                     _restartElevatedAction();
                     return (200, JsonSerializer.Serialize(new
                     {
@@ -789,28 +875,43 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/setup/complete":
                 {
-                    var cfg = _settings.Current;
+                    if (method != "POST")
+                        return MethodNotAllowed();
+                    string? tempUnit = null;
+                    string? netUnit = null;
+                    bool? startWithWin = null;
+                    bool? enableAlerts = null;
                     bool grantAdmin = false;
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         using var doc = JsonDocument.Parse(body);
                         var r = doc.RootElement;
                         if (r.TryGetProperty("tempUnit", out var tu) && tu.ValueKind == JsonValueKind.String)
-                            cfg.TempUnit = tu.GetString() ?? cfg.TempUnit;
+                            tempUnit = tu.GetString();
                         if (r.TryGetProperty("netUnit", out var nu) && nu.ValueKind == JsonValueKind.String)
-                            cfg.NetUnit = nu.GetString() ?? cfg.NetUnit;
+                            netUnit = nu.GetString();
                         if (r.TryGetProperty("startWithWindows", out var sw) && sw.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                            cfg.StartWithWindows = sw.GetBoolean();
+                            startWithWin = sw.GetBoolean();
                         if (r.TryGetProperty("enableAlerts", out var ea) && ea.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                            cfg.EnableAlerts = ea.GetBoolean();
+                            enableAlerts = ea.GetBoolean();
                         if (r.TryGetProperty("grantAdmin", out var ga) && ga.ValueKind is JsonValueKind.True or JsonValueKind.False)
                             grantAdmin = ga.GetBoolean();
                     }
 
                     bool isAdminNow = AdminTaskScheduler.IsProcessElevated();
-                    cfg.FirstRunSetupCompleted = true;
-                    cfg.AdminElevationDeclined = !grantAdmin && !isAdminNow;
-                    var saved = _settings.Update(cfg);
+                    var saved = _settings.Update(cfg =>
+                    {
+                        if (tempUnit != null)
+                            cfg.TempUnit = tempUnit;
+                        if (netUnit != null)
+                            cfg.NetUnit = netUnit;
+                        if (startWithWin.HasValue)
+                            cfg.StartWithWindows = startWithWin.Value;
+                        if (enableAlerts.HasValue)
+                            cfg.EnableAlerts = enableAlerts.Value;
+                        cfg.FirstRunSetupCompleted = true;
+                        cfg.AdminElevationDeclined = !grantAdmin && !isAdminNow;
+                    });
 
                     bool willElevate = grantAdmin && !isAdminNow;
                     if (willElevate)
@@ -828,6 +929,8 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/window/show":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _showWindowAction();
                     return (200, JsonSerializer.Serialize(new
                     {
@@ -837,6 +940,8 @@ public sealed class LocalApiServer : IDisposable
 
             case "/api/shutdown":
                 {
+                    if (method != "POST")
+                        return MethodNotAllowed();
                     _ = Task.Run(async () =>
                     {
                         await Task.Delay(100).ConfigureAwait(false);

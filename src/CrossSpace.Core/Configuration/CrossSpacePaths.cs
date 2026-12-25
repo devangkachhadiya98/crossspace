@@ -58,12 +58,12 @@ public sealed class CrossSpacePaths
     {
         if (!string.IsNullOrWhiteSpace(cliDataDir))
         {
-            return new CrossSpacePaths(cliDataDir, isPortable: true);
+            return new CrossSpacePaths(cliDataDir.Trim(), isPortable: true);
         }
 
         string normalizedBase = string.IsNullOrWhiteSpace(appBaseDir)
             ? AppContext.BaseDirectory
-            : Path.GetFullPath(appBaseDir);
+            : Path.GetFullPath(appBaseDir.Trim());
 
         if (File.Exists(Path.Combine(normalizedBase, "portable.flag")))
         {
@@ -71,12 +71,19 @@ public sealed class CrossSpacePaths
         }
 
         string localAppData = !string.IsNullOrWhiteSpace(localAppDataOverride)
-            ? localAppDataOverride
+            ? localAppDataOverride.Trim()
             : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
         if (string.IsNullOrWhiteSpace(localAppData))
         {
-            localAppData = Path.GetTempPath();
+            string rawUser = Environment.UserName ?? "user";
+            string safeUser = string.Concat(rawUser.Where(c => char.IsLetterOrDigit(c) || c is '_' or '-'));
+            if (string.IsNullOrEmpty(safeUser))
+            {
+                safeUser = "user";
+            }
+
+            return new CrossSpacePaths(Path.Combine(Path.GetTempPath(), $"CrossSpace-{safeUser}"), isPortable: false);
         }
 
         return new CrossSpacePaths(Path.Combine(localAppData, "CrossSpace"), isPortable: false);

@@ -33,84 +33,81 @@ public static class AdminTaskScheduler
 
     public static bool IsAutostartRegistered() => IsTaskRegistered(AutostartTaskName);
 
+    private static string ResolveSchtasksPath()
+    {
+        try
+        {
+            string sysPath = Path.Combine(Environment.SystemDirectory, "schtasks.exe");
+            if (File.Exists(sysPath))
+                return sysPath;
+        }
+        catch { }
+        return "schtasks.exe";
+    }
+
+    private static bool RunSchtasks(string arguments, int timeoutMs, bool captureStdout, out string stdout)
+    {
+        stdout = "";
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = ResolveSchtasksPath(),
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = captureStdout,
+                RedirectStandardError = false
+            };
+
+            using var p = Process.Start(psi);
+            if (p == null)
+                return false;
+
+            Task<string>? readTask = captureStdout ? p.StandardOutput.ReadToEndAsync() : null;
+            if (!p.WaitForExit(timeoutMs))
+            {
+                try
+                {
+                    p.Kill(entireProcessTree: true);
+                }
+                catch { }
+                return false;
+            }
+
+            if (readTask != null && readTask.Wait(1500))
+            {
+                stdout = readTask.Result;
+            }
+
+            return p.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static bool IsLauncherRegisteredForPath(string exePath)
     {
         if (string.IsNullOrWhiteSpace(exePath))
             return false;
-        try
-        {
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName = "schtasks.exe",
-                Arguments = $"/Query /TN \"{LauncherTaskName}\" /XML",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            });
-            if (p == null)
-                return false;
-            string xml = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(3500);
-            if (p.ExitCode != 0 || string.IsNullOrWhiteSpace(xml))
-                return false;
-            string escaped = SecurityElement.Escape(exePath.Trim()) ?? exePath.Trim();
-            return xml.Contains(escaped, StringComparison.OrdinalIgnoreCase)
-                || xml.Contains(exePath.Trim(), StringComparison.OrdinalIgnoreCase);
-        }
-        catch
+        if (!RunSchtasks($"/Query /TN \"{LauncherTaskName}\" /XML", 3500, captureStdout: true, out string xml)
+            || string.IsNullOrWhiteSpace(xml))
         {
             return false;
         }
+        string trimmed = exePath.Trim();
+        string escaped = SecurityElement.Escape(trimmed) ?? trimmed;
+        return xml.Contains(escaped, StringComparison.OrdinalIgnoreCase)
+            || xml.Contains(trimmed, StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsTaskRegistered(string taskName)
-    {
-        try
-        {
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName = "schtasks.exe",
-                Arguments = $"/Query /TN \"{taskName}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            });
-            if (p == null)
-                return false;
-            p.WaitForExit(3500);
-            return p.ExitCode == 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+        => RunSchtasks($"/Query /TN \"{taskName}\"", 3500, captureStdout: false, out _);
 
     public static bool TryLaunchViaScheduledTask()
-    {
-        try
-        {
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName = "schtasks.exe",
-                Arguments = $"/Run /TN \"{LauncherTaskName}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            });
-            if (p == null)
-                return false;
-            p.WaitForExit(4000);
-            return p.ExitCode == 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+        => RunSchtasks($"/Run /TN \"{LauncherTaskName}\"", 4000, captureStdout: false, out _);
 
     public static void RemoveRunRegistryValue()
     {
@@ -165,20 +162,7 @@ public static class AdminTaskScheduler
 
     public static void DeleteTask(string taskName)
     {
-        try
-        {
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName = "schtasks.exe",
-                Arguments = $"/Delete /TN \"{taskName}\" /F",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            });
-            p?.WaitForExit(3500);
-        }
-        catch { }
+        _ = RunSchtasks($"/Delete /TN \"{taskName}\" /F", 3500, captureStdout: false, out _);
     }
 
     private static bool RegisterXmlTask(string taskName, string xmlContent)
@@ -187,19 +171,7 @@ public static class AdminTaskScheduler
         try
         {
             File.WriteAllText(tmpXml, xmlContent, Encoding.Unicode);
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName = "schtasks.exe",
-                Arguments = $"/Create /TN \"{taskName}\" /XML \"{tmpXml}\" /F",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            });
-            if (p == null)
-                return false;
-            p.WaitForExit(5000);
-            return p.ExitCode == 0;
+            return RunSchtasks($"/Create /TN \"{taskName}\" /XML \"{tmpXml}\" /F", 5000, captureStdout: false, out _);
         }
         catch
         {

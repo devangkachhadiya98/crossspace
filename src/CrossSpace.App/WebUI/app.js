@@ -89,8 +89,8 @@
 
   const SERIES_META = {
     cpuTempC:    { label: 'CPU Temp',  unit: '°C',  color: '#38bdf8', axis: 'left',  unitKey: 'C',   get: p => p.cpuTempC },
-    gpuTempC:    { label: 'GPU Temp',  unit: '°C',  color: '#10b981', axis: 'left',  unitKey: 'C',   get: p => p.gpuTempC },
-    ssdTempC:    { label: 'SSD Temp',  unit: '°C',  color: '#fb7185', axis: 'left',  unitKey: 'C',   get: p => p.ssdTempC || 0 },
+    gpuTempC:    { label: 'GPU Temp',  unit: '°C',  color: '#10b981', axis: 'left',  unitKey: 'C',   get: p => p.gpuTempC > 1 ? p.gpuTempC : null },
+    ssdTempC:    { label: 'SSD Temp',  unit: '°C',  color: '#fb7185', axis: 'left',  unitKey: 'C',   get: p => p.ssdTempC > 1 ? p.ssdTempC : null },
     cpuPowerW:   { label: 'CPU Power', unit: 'W',   color: '#f59e0b', axis: 'right', unitKey: 'W',   get: p => p.cpuPowerW },
     gpuPowerW:   { label: 'GPU Power', unit: 'W',   color: '#eab308', axis: 'right', unitKey: 'W',   get: p => p.gpuPowerW },
     cpuFanRpm:   { label: 'Fan 1 RPM', unit: 'RPM', color: '#f59e0b', axis: 'right', unitKey: 'RPM', get: p => p.cpuFanRpm || 0 },
@@ -110,6 +110,24 @@
   }
   function tempSym() {
     return state.settings?.tempUnit === 'F' ? '°F' : '°C';
+  }
+  function syncTempUnitLabels() {
+    const sym = tempSym();
+    document.querySelectorAll('.unit-temp').forEach(el => { el.textContent = sym; });
+    document.querySelectorAll('[data-scale-c]').forEach(el => {
+      const cVal = Number(el.dataset.scaleC);
+      if (Number.isFinite(cVal)) el.textContent = `${toDispTemp(cVal).toFixed(0)}°`;
+    });
+    if ($('gsOver85Lbl')) $('gsOver85Lbl').textContent = `≥${toDispTemp(85).toFixed(0)}°`;
+    if ($('stackTempTitle')) $('stackTempTitle').textContent = `Temperatures (${toDispTemp(20).toFixed(0)}${sym} – ${toDispTemp(100).toFixed(0)}${sym})`;
+  }
+  function getCustomAbRange() {
+    const fA = new Date($('abFromA')?.value).getTime();
+    const tA = new Date($('abToA')?.value).getTime();
+    const fB = new Date($('abFromB')?.value).getTime();
+    const tB = new Date($('abToB')?.value).getTime();
+    if ([fA, tA, fB, tB].some(isNaN) || tA <= fA || tB <= fB) return null;
+    return { fromA: fA, toA: tA, labelA: 'Custom A', fromB: fB, toB: tB, labelB: 'Custom B' };
   }
   function fmtRateKbps(kibPerSec, forceMode) {
     const mode = forceMode || state.settings?.netUnit || 'mbps';
@@ -147,6 +165,19 @@
 
   let _ipcSeq = 1;
   const _ipcPending = new Map();
+  let _pollLiveInFlight = false;
+  let _diagInFlight = false;
+  let _sensorsInFlight = false;
+  let _settingsSaveInFlight = 0;
+  let _ovHistSeq = 0;
+  let _histSeq = 0;
+  let _replaySeq = 0;
+  let _abCompareSeq = 0;
+  const safeFiniteNum = (val, fallback) => {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const SLOW_IPC_ROUTES = ['/api/updates/check', '/api/db/vacuum', '/api/export', '/api/ram/optimize', '/api/diagnostics'];
   if (window.chrome && window.chrome.webview) {
     window.chrome.webview.addEventListener('message', ev => {
       try {
@@ -154,7 +185,12 @@
         if (msg && msg.id && _ipcPending.has(msg.id)) {
           const resolve = _ipcPending.get(msg.id);
           _ipcPending.delete(msg.id);
-          resolve(msg.status === 200 ? msg.payload : null);
+          resolve({
+            ok: msg.status >= 200 && msg.status < 300,
+            status: msg.status || 0,
+            payload: msg.payload ?? null,
+            error: msg.error || null
+          });
         }
       } catch (err) {
         window.__jsErrors.push(String(err));
@@ -164,14 +200,16 @@
 
   function ipcCall(method, url, bodyObj) {
     if (window.chrome && window.chrome.webview) {
+      const isSlow = SLOW_IPC_ROUTES.some(p => url.startsWith(p));
+      const timeoutMs = isSlow ? 25000 : 10000;
       return new Promise(resolve => {
         const id = _ipcSeq++;
         const timer = setTimeout(() => {
           if (_ipcPending.has(id)) {
             _ipcPending.delete(id);
-            resolve(null);
+            resolve({ ok: false, status: 408, payload: null, error: 'IPC timeout' });
           }
-        }, 6000);
+        }, timeoutMs);
         _ipcPending.set(id, val => {
           clearTimeout(timer);
           resolve(val);
@@ -190,7 +228,7 @@
   async function getJson(url) {
     if (window.chrome && window.chrome.webview) {
       const ipcRes = await ipcCall('GET', url, null);
-      if (ipcRes !== null) return ipcRes;
+      return (ipcRes && ipcRes.ok) ? ipcRes.payload : null;
     }
     try { const r = await fetch(url, { cache: 'no-store' }); return r.ok ? await r.json() : null; }
     catch { return null; }
@@ -198,7 +236,7 @@
   async function postJson(url, body) {
     if (window.chrome && window.chrome.webview) {
       const ipcRes = await ipcCall('POST', url, body || {});
-      if (ipcRes !== null) return ipcRes;
+      return (ipcRes && ipcRes.ok) ? ipcRes.payload : null;
     }
     try {
       const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
@@ -300,11 +338,18 @@
 
     // Topbar actions
     $('btnCycleTheme').addEventListener('click', async () => {
+      if (!state._loadedInitialSettings) return;
       const idx = (THEMES.indexOf(state.settings?.theme || 'obsidian') + 1) % THEMES.length;
       const nextTheme = THEMES[idx];
       state.settings.theme = nextTheme;
       applyTheme(nextTheme);
-      await postJson('/api/settings', state.settings);
+      _settingsSaveInFlight++;
+      try {
+        const saved = await postJson('/api/settings', state.settings);
+        if (saved) state.settings = saved;
+      } finally {
+        _settingsSaveInFlight--;
+      }
     });
 
     // MSI User Scenario Dropdown (Bidirectionally synced with MSI Center & Hardware EC)
@@ -349,8 +394,8 @@
         if (isMsi && msiIdAttr) {
           const targetId = parseInt(msiIdAttr, 10);
           const curMsiId = state.current?.msiScenarioId ?? 2;
-          if (targetId === 5 && curMsiId === 5 && btn.dataset.jumpView) {
-            switchView(btn.dataset.jumpView);
+          if (targetId === 5 && curMsiId === 5) {
+            switchView('fans');
             return;
           }
           e.stopPropagation();
@@ -374,6 +419,8 @@
       await postJson('/api/sensors/reset', {});
       state.sessionCpuMin = Infinity;
       state.sessionCpuMax = -Infinity;
+      state.sessionGpuMin = Infinity;
+      state.sessionGpuMax = -Infinity;
       await pollLive();
     });
 
@@ -479,6 +526,7 @@
         }
         const res = await postJson('/api/fans/apply', payload);
         if (res) {
+          if (mode !== 'custom') state.curveDirty = false;
           applyFanApiResponse(res);
           flashMsg('fanApplyToast', `✓ ${res.fanControl.modeLabel} active`);
         }
@@ -488,6 +536,7 @@
     $('btnRestorePlanAuto').addEventListener('click', async () => {
       const res = await postJson('/api/fans/auto', {});
       if (res) {
+        state.curveDirty = false;
         applyFanApiResponse(res);
         flashMsg('fanApplyToast', '✓ Restored Auto fan control for active power plan');
       }
@@ -495,7 +544,10 @@
 
     $('btnFanCoolerBoostToggle').addEventListener('click', async () => {
       const res = await postJson('/api/fans/coolerboost', {});
-      if (res) applyFanApiResponse(res);
+      if (res) {
+        state.curveDirty = false;
+        applyFanApiResponse(res);
+      }
     });
 
     $('rngManualCpu').addEventListener('input', e => { $('lblManualCpuPct').textContent = `${e.target.value}%`; });
@@ -507,6 +559,7 @@
         manualGpuPct: parseInt($('rngManualGpu').value, 10)
       });
       if (res) {
+        state.curveDirty = false;
         applyFanApiResponse(res);
         flashMsg('fanApplyToast', `✓ Manual speed applied (${res.fanControl.manualCpuPct}% / ${res.fanControl.manualGpuPct}%)`);
       }
@@ -546,25 +599,37 @@
     });
 
     $('btnSaveFanGuard').addEventListener('click', async () => {
+      if (!state._loadedInitialSettings) return;
       const next = {
         ...state.settings,
         enableDndOverlayAlert: $('chkDndOverlay').checked,
         lowFanWarningEnabled: $('chkLowFanWarn').checked,
-        lowFanAlertCpuC: parseFloat($('inpLowFanCpuC').value || '82'),
-        lowFanAlertGpuC: parseFloat($('inpLowFanGpuC').value || '76'),
+        lowFanAlertCpuC: safeFiniteNum($('inpLowFanCpuC').value, state.settings.lowFanAlertCpuC ?? 82),
+        lowFanAlertGpuC: safeFiniteNum($('inpLowFanGpuC').value, state.settings.lowFanAlertGpuC ?? 76),
         autoRestoreFanOnCriticalTemp: $('chkAutoRestoreFan').checked,
         syncFanWithPowerPlan: $('chkSyncFanPlan').checked
       };
-      const saved = await postJson('/api/settings', next);
-      if (saved) {
-        state.settings = saved;
-        flashMsg('fanGuardSaveMsg', '✓ Thermal & DND protection settings saved');
+      _settingsSaveInFlight++;
+      try {
+        const saved = await postJson('/api/settings', next);
+        if (saved) {
+          state.settings = saved;
+          flashMsg('fanGuardSaveMsg', '✓ Thermal & DND protection settings saved');
+        } else {
+          flashMsg('fanGuardSaveMsg', '✕ Could not save protection settings');
+        }
+      } finally {
+        _settingsSaveInFlight--;
       }
     });
 
     $('btnTestDndAlert').addEventListener('click', async () => {
-      await postJson('/api/alerts/test', {});
-      flashMsg('fanGuardSaveMsg', '✓ Priority alert displayed in bottom-right corner');
+      const res = await postJson('/api/alerts/test', {});
+      if (res && res.ok) {
+        flashMsg('fanGuardSaveMsg', '✓ Priority alert overlay displayed');
+      } else {
+        flashMsg('fanGuardSaveMsg', '✕ Failed to display alert overlay');
+      }
     });
 
     initFanCurveDragCanvas();
@@ -601,13 +666,13 @@
         const v = parseInt(c.dataset.sdur, 10);
         if ($('inpCustomStressSec')) $('inpCustomStressSec').classList.toggle('hidden', v !== -1);
         state.stressDurationSec = v === -1
-          ? Math.max(15, parseInt($('inpCustomStressSec')?.value || '120', 10))
+          ? Math.max(15, Math.min(3600, Math.round(safeFiniteNum($('inpCustomStressSec')?.value, 120))))
           : v;
       });
     });
     if ($('inpCustomStressSec')) {
       $('inpCustomStressSec').addEventListener('input', e => {
-        state.stressDurationSec = Math.max(15, Math.min(900, parseInt(e.target.value || '120', 10)));
+        state.stressDurationSec = Math.max(15, Math.min(3600, Math.round(safeFiniteNum(e.target.value, 120))));
       });
     }
     document.querySelectorAll('#stressIntGroup .chip').forEach(c => {
@@ -622,7 +687,7 @@
       const activeDurChip = document.querySelector('#stressDurGroup .chip.active');
       const durAttr = activeDurChip ? parseInt(activeDurChip.dataset.sdur, 10) : 60;
       const dur = durAttr === -1
-        ? Math.max(15, Math.min(3600, parseInt($('inpCustomStressSec')?.value || '120', 10)))
+        ? Math.max(15, Math.min(3600, Math.round(safeFiniteNum($('inpCustomStressSec')?.value, 120))))
         : durAttr;
       const autoCoolerBoost = !!$('chkStressAutoBoost')?.checked;
       await postJson('/api/stress/start', {
@@ -692,6 +757,21 @@
 
     // One-Time First-Run Setup Wizard
     if ($('btnOpenSetupWizard')) $('btnOpenSetupWizard').addEventListener('click', () => openSetupWizard());
+    if ($('btnCloseSetupWizard')) {
+      $('btnCloseSetupWizard').addEventListener('click', () => $('setupWizardModal')?.classList.add('hidden'));
+    }
+    if ($('setupWizardModal')) {
+      $('setupWizardModal').addEventListener('click', e => {
+        if (e.target === $('setupWizardModal') && state.settings?.firstRunSetupCompleted) {
+          $('setupWizardModal').classList.add('hidden');
+        }
+      });
+    }
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && state.settings?.firstRunSetupCompleted) {
+        $('setupWizardModal')?.classList.add('hidden');
+      }
+    });
     document.querySelectorAll('input[name="wizAdminChoice"]').forEach(rad => {
       rad.addEventListener('change', () => {
         const isGrant = $('wizRadAdmin')?.checked;
@@ -739,12 +819,17 @@
     if ($('btnSwapNetUnit')) {
       $('btnSwapNetUnit').addEventListener('click', async e => {
         e.stopPropagation();
-        if (!state.settings) return;
+        if (!state._loadedInitialSettings || !state.settings) return;
         const nextUnit = (state.settings.netUnit || 'mbps') === 'mbps' ? 'auto' : 'mbps';
         state.settings.netUnit = nextUnit;
         renderOverviewCards();
-        const saved = await postJson('/api/settings', state.settings);
-        if (saved) { state.settings = saved; populateSettingsForm(); }
+        _settingsSaveInFlight++;
+        try {
+          const saved = await postJson('/api/settings', state.settings);
+          if (saved) { state.settings = saved; populateSettingsForm(); }
+        } finally {
+          _settingsSaveInFlight--;
+        }
       });
     }
     document.querySelectorAll('[data-systool]').forEach(btn => {
@@ -799,6 +884,8 @@
       await postJson('/api/sensors/reset', {});
       state.sessionCpuMin = Infinity;
       state.sessionCpuMax = -Infinity;
+      state.sessionGpuMin = Infinity;
+      state.sessionGpuMax = -Infinity;
       await refreshSensors();
     });
 
@@ -865,11 +952,35 @@
       fetchHistoryAndRender();
     });
 
-    $('btnRunCompare').addEventListener('click', runAbComparison);
-    if ($('abSelectA')) $('abSelectA').addEventListener('change', runAbComparison);
-    if ($('abSelectB')) $('abSelectB').addEventListener('change', runAbComparison);
+    $('btnRunCompare').addEventListener('click', () => {
+      const isCustom = !!document.querySelector('#abQuickPairs .chip[data-abpair="custom"].active');
+      if (isCustom) {
+        const range = getCustomAbRange();
+        if (range) runAbComparison(range);
+      } else {
+        runAbComparison();
+      }
+    });
+    const onAbSelectChange = () => {
+      if ($('abCustomBar')) $('abCustomBar').classList.add('hidden');
+      document.querySelectorAll('#abQuickPairs .chip').forEach(x => x.classList.remove('active'));
+      runAbComparison();
+    };
+    if ($('abSelectA')) $('abSelectA').addEventListener('change', onAbSelectChange);
+    if ($('abSelectB')) $('abSelectB').addEventListener('change', onAbSelectChange);
     if ($('btnSwapAb')) {
       $('btnSwapAb').addEventListener('click', () => {
+        const isCustom = !!document.querySelector('#abQuickPairs .chip[data-abpair="custom"].active');
+        if (isCustom) {
+          const fA = $('abFromA'), tA = $('abToA'), fB = $('abFromB'), tB = $('abToB');
+          if (!fA || !tA || !fB || !tB) return;
+          const tmpF = fA.value, tmpT = tA.value;
+          fA.value = fB.value; tA.value = tB.value;
+          fB.value = tmpF; tB.value = tmpT;
+          const range = getCustomAbRange();
+          if (range) runAbComparison(range);
+          return;
+        }
         const selA = $('abSelectA'), selB = $('abSelectB');
         if (!selA || !selB) return;
         const tmp = selA.selectedIndex;
@@ -917,12 +1028,9 @@
     });
     if ($('btnApplyAbCustom')) {
       $('btnApplyAbCustom').addEventListener('click', () => {
-        const fA = new Date($('abFromA')?.value).getTime();
-        const tA = new Date($('abToA')?.value).getTime();
-        const fB = new Date($('abFromB')?.value).getTime();
-        const tB = new Date($('abToB')?.value).getTime();
-        if ([fA, tA, fB, tB].some(isNaN) || tA <= fA || tB <= fB) return;
-        runAbComparison({ fromA: fA, toA: tA, labelA: 'Custom A', fromB: fB, toB: tB, labelB: 'Custom B' });
+        const range = getCustomAbRange();
+        if (!range) return;
+        runAbComparison(range);
       });
     }
 
@@ -966,24 +1074,31 @@
       if (r) $('settingsDbStatsLabel').textContent = `Compacted → ${r.dbSizeMb.toFixed(2)} MB`;
     });
     $('btnClearEvents').addEventListener('click', async () => {
-      await postJson('/api/db/clear-events', {});
-      flashMsg('settingsSaveMsg', '✓ Event log cleared');
+      const res = await postJson('/api/db/clear-events', {});
+      if (res && res.ok) flashMsg('settingsSaveMsg', '✓ Event log cleared');
+      else flashMsg('settingsSaveMsg', '✕ Failed to clear event log');
     });
     $('btnSaveSettings').addEventListener('click', saveSettingsFromForm);
     if ($('btnCheckUpdatesNow')) {
       $('btnCheckUpdatesNow').addEventListener('click', async () => {
+        const btn = $('btnCheckUpdatesNow');
         const lbl = $('updateStatusLabel');
         const openBtn = $('btnOpenReleasePage');
+        btn.disabled = true;
         if (lbl) lbl.textContent = 'Checking GitHub Releases...';
-        const res = await postJson('/api/updates/check', {});
-        if (!res) {
-          if (lbl) lbl.textContent = 'Update check failed (offline)';
-          return;
-        }
-        if (lbl) lbl.textContent = res.message || `v${res.currentVersion || '1.0.0'}`;
-        if (openBtn) {
-          openBtn.classList.toggle('hidden', !(res.updateAvailable && res.releaseUrl));
-          openBtn.dataset.releaseUrl = res.releaseUrl || '';
+        try {
+          const res = await postJson('/api/updates/check', {});
+          if (!res) {
+            if (lbl) lbl.textContent = 'Update check failed (offline)';
+            return;
+          }
+          if (lbl) lbl.textContent = res.message || `v${res.currentVersion || '1.0.0'}`;
+          if (openBtn) {
+            openBtn.classList.toggle('hidden', !(res.updateAvailable && res.releaseUrl));
+            openBtn.dataset.releaseUrl = res.releaseUrl || '';
+          }
+        } finally {
+          btn.disabled = false;
         }
       });
     }
@@ -1052,8 +1167,8 @@
     const el = $(targetId);
     if (el) { el.textContent = 'Optimizing...'; el.classList.remove('hidden'); }
     const res = await postJson('/api/ram/optimize', {});
-    if (res && el) {
-      el.textContent = `✓ ${res.message}`;
+    if (el) {
+      el.textContent = res ? `✓ ${res.message}` : '✕ Memory optimization failed';
       setTimeout(() => { if (targetId === 'sideRamToast') el.classList.add('hidden'); }, 5000);
     }
     await pollLive();
@@ -1076,7 +1191,10 @@
       refreshDiagnostics();
       renderStressLiveChart();
     } else if (viewName === 'diagnostics') {
-      refreshDiagnostics().then(populateAbDropdowns);
+      refreshDiagnostics().then(() => {
+        if ($('abSelectA') && $('abSelectA').options.length === 0) populateAbDropdowns();
+        else if ($('abCompareBody') && $('abCompareBody').children.length === 0) runAbComparison();
+      });
     } else if (viewName === 'sensors') {
       refreshSensors();
     } else if (viewName === 'overlay') {
@@ -1109,113 +1227,147 @@
   }
 
   async function pollLive() {
-    const data = await getJson('/api/live');
-    if (!data) return;
+    if (_pollLiveInFlight) return;
+    _pollLiveInFlight = true;
+    try {
+      const data = await getJson('/api/live');
+      if (!data) return;
 
-    state.paused = !!data.paused;
-    state.uptimeSec = data.uptimeSec || state.uptimeSec;
-    state.sessionSamples = data.sessionSamples || 0;
-    state.miniHudOpen = !!data.miniHudOpen;
-    state.identity = data.identity;
-    if (data.fanControl) state.fanControl = data.fanControl;
-
-    const firstSettings = !state._loadedInitialSettings;
-    if (data.settings) {
-      const prevFanMode = state.settings?.fanMode;
-      const prevMsiMode = state.settings?.msiScenarioMode;
-      state.settings = data.settings;
-      if (firstSettings) {
-        state._loadedInitialSettings = true;
-        syncFanEditorFromSettings();
-        applyTheme(state.settings.theme || 'obsidian');
-        populateSettingsForm();
-      } else if (!state.curveDirty && (prevFanMode !== state.settings.fanMode || prevMsiMode !== state.settings.msiScenarioMode)) {
-        syncFanEditorFromSettings();
+      state.paused = !!data.paused;
+      if (!state.paused) {
+        state.uptimeSec = data.uptimeSec || state.uptimeSec;
       }
-      if (state.settings.firstRunSetupCompleted === false && !state._setupWizardShownOnce) {
-        state._setupWizardShownOnce = true;
-        openSetupWizard();
+      state.sessionSamples = data.sessionSamples || 0;
+      state.miniHudOpen = !!data.miniHudOpen;
+      state.identity = data.identity;
+      if (data.fanControl) state.fanControl = data.fanControl;
+
+      const firstSettings = !state._loadedInitialSettings;
+      const hasPendingSettingsEdit = _overlaySaveTimer !== null || _settingsSaveInFlight > 0;
+      if (data.settings && (firstSettings || !hasPendingSettingsEdit)) {
+        const prevFanMode = state.settings?.fanMode;
+        const prevMsiMode = state.settings?.msiScenarioMode;
+        state.settings = data.settings;
+        if (firstSettings) {
+          state._loadedInitialSettings = true;
+          syncFanEditorFromSettings();
+          applyTheme(state.settings.theme || 'obsidian');
+          syncTempUnitLabels();
+          populateSettingsForm();
+          populateOverlayStudio();
+        } else if (!state.curveDirty && (prevFanMode !== state.settings.fanMode || prevMsiMode !== state.settings.msiScenarioMode)) {
+          syncFanEditorFromSettings();
+        }
+        if ($('btnWinClose')) {
+          $('btnWinClose').title = state.settings.minimizeToTrayOnClose === false ? 'Exit CrossSpace' : 'Minimize to System Tray';
+        }
+        if (state.settings.firstRunSetupCompleted === false && !state._setupWizardShownOnce) {
+          state._setupWizardShownOnce = true;
+          openSetupWizard();
+        }
       }
-    }
 
-    state.current = data.current;
-    state.liveBuffer = data.liveBuffer || [];
-    state.recentEvents = data.recentEvents || [];
-    state.windowsSchemes = data.windowsSchemes || [];
-    state.msiScenarios = data.msiScenarios || [];
-    if (data.displayInfo) state.displayInfo = data.displayInfo;
-    if (data.drives) state.drives = data.drives;
-    state.activeSession = data.activeSession || null;
-    state.sessions = data.sessions || [];
-    state.benchmark = data.benchmark;
+      state.current = data.current;
+      state.liveBuffer = data.liveBuffer || [];
+      state.recentEvents = data.recentEvents || [];
+      state.windowsSchemes = data.windowsSchemes || [];
+      state.msiScenarios = data.msiScenarios || [];
+      if (data.displayInfo) state.displayInfo = data.displayInfo;
+      if (data.drives) state.drives = data.drives;
+      state.activeSession = data.activeSession || null;
+      state.sessions = data.sessions || [];
+      state.benchmark = data.benchmark;
 
-    if (state.current && state.current.cpuTempC > 0) {
-      state.sessionCpuMin = Math.min(state.sessionCpuMin, state.current.cpuTempC);
-      state.sessionCpuMax = Math.max(state.sessionCpuMax, state.current.cpuTempC);
-    }
-    if (state.current && state.current.gpuTempC > 0) {
-      state.sessionGpuMin = Math.min(state.sessionGpuMin, state.current.gpuTempC);
-      state.sessionGpuMax = Math.max(state.sessionGpuMax, state.current.gpuTempC);
-    }
-
-    renderSidebarAndHeader(data.dbSizeMb || 0);
-    renderStressStateEverywhere();
-
-    if (state.activeView === 'overview') {
-      renderOverviewCards();
-      if (!state.ovChartFrozen) {
-        if (state.ovRangeMs > 0) await fetchOverviewHistory();
-        else renderOverviewChart();
+      if (state.current && state.current.cpuTempC > 0) {
+        state.sessionCpuMin = Math.min(state.sessionCpuMin, state.current.cpuTempC);
+        state.sessionCpuMax = Math.max(state.sessionCpuMax, state.current.cpuTempC);
       }
-      renderPerCoreAndProcesses();
-    } else if (state.activeView === 'fans') {
-      renderFanStudioView();
-    } else if (state.activeView === 'graphs' && state.selectedPresetMs === 300000) {
-      await fetchHistoryAndRender();
-    } else if (state.activeView === 'stress') {
-      renderStressLiveChart();
-    } else if (state.activeView === 'sensors') {
-      await refreshSensors();
-    } else if (state.activeView === 'overlay') {
-      syncOverlayTopButtons();
-      renderOverlayInPagePreview();
-    } else if (state.activeView === 'settings' && state.current) {
-      $('settingsRamLabel').textContent = `${state.current.ramUsedGb.toFixed(2)} / ${state.current.ramTotalGb.toFixed(1)} GB (${state.current.ramLoadPct.toFixed(0)}%)`;
-      $('settingsRamBar').style.width = `${Math.min(100, state.current.ramLoadPct)}%`;
-      $('settingsDbStatsLabel').textContent = `${(data.dbSizeMb || 0).toFixed(2)} MB on disk`;
+      if (state.current && state.current.gpuTempC > 0) {
+        state.sessionGpuMin = Math.min(state.sessionGpuMin, state.current.gpuTempC);
+        state.sessionGpuMax = Math.max(state.sessionGpuMax, state.current.gpuTempC);
+      }
+
+      renderSidebarAndHeader(data.dbSizeMb || 0);
+      renderStressStateEverywhere();
+
+      if (state.activeView === 'overview') {
+        renderOverviewCards();
+        if (!state.ovChartFrozen) {
+          if (state.ovRangeMs > 0) await fetchOverviewHistory();
+          else renderOverviewChart();
+        }
+        renderPerCoreAndProcesses();
+      } else if (state.activeView === 'fans') {
+        renderFanStudioView();
+      } else if (state.activeView === 'graphs' && state.selectedPresetMs === 300000) {
+        await fetchHistoryAndRender();
+      } else if (state.activeView === 'stress') {
+        renderStressLiveChart();
+      } else if (state.activeView === 'sensors') {
+        await refreshSensors();
+      } else if (state.activeView === 'overlay') {
+        syncOverlayTopButtons();
+        renderOverlayInPagePreview();
+      } else if (state.activeView === 'settings' && state.current) {
+        $('settingsRamLabel').textContent = `${state.current.ramUsedGb.toFixed(2)} / ${state.current.ramTotalGb.toFixed(1)} GB (${state.current.ramLoadPct.toFixed(0)}%)`;
+        $('settingsRamBar').style.width = `${Math.min(100, state.current.ramLoadPct)}%`;
+        $('settingsDbStatsLabel').textContent = `${(data.dbSizeMb || 0).toFixed(2)} MB on disk`;
+      }
+    } finally {
+      _pollLiveInFlight = false;
     }
   }
 
   async function fetchOverviewHistory() {
+    const seq = ++_ovHistSeq;
     const toTs = Date.now();
     const fromTs = toTs - state.ovRangeMs;
     const res = await getJson(`/api/history?from=${fromTs}&to=${toTs}&maxPoints=600`);
-    if (res) {
+    if (res && seq === _ovHistSeq) {
       state.ovHistoryPoints = res.points || [];
       renderOverviewChart();
     }
   }
 
   async function refreshDiagnostics() {
-    const rep = await getJson('/api/diagnostics');
-    if (!rep) return;
-    state.diagnostics = rep;
-    renderOverviewVerdictCard();
-    renderDiagnosticsView();
-    const benches = rep.benchmarks || [];
-    if (benches.length > 0 && (!state.selectedBenchmarkId || !benches.some(x => x.id === state.selectedBenchmarkId))) {
-      await loadBenchmarkReplay(benches[0], false);
-    }
-    renderBenchmarkHistoryTable(benches);
-    if ($('abSelectA') && $('abSelectA').options.length === 0) {
-      populateAbDropdowns();
+    if (_diagInFlight) return;
+    _diagInFlight = true;
+    try {
+      const rep = await getJson('/api/diagnostics');
+      if (!rep) return;
+      state.diagnostics = rep;
+      renderOverviewVerdictCard();
+      renderDiagnosticsView();
+      const benches = rep.benchmarks || [];
+      if (benches.length === 0) {
+        state.selectedBenchmarkId = null;
+        state.selectedBenchmarkMeta = null;
+        state.stressReplayPoints = [];
+        if (state.stressChartSource === 'run') {
+          state.stressChartSource = 'live';
+          document.querySelectorAll('#stressChartSourceSwitch .mode-btn').forEach(b => {
+            b.classList.toggle('active', b.dataset.stsrc === 'live');
+          });
+        }
+        if (state.activeView === 'stress') renderStressLiveChart();
+      } else if (!state.selectedBenchmarkId || !benches.some(x => x.id === state.selectedBenchmarkId)) {
+        await loadBenchmarkReplay(benches[0], false);
+      }
+      renderBenchmarkHistoryTable(benches);
+      if ($('abSelectA') && $('abSelectA').options.length === 0) {
+        populateAbDropdowns();
+      }
+    } finally {
+      _diagInFlight = false;
     }
   }
 
   async function loadBenchmarkReplay(bench, switchSourceToRun = true) {
     if (!bench) return;
+    const seq = ++_replaySeq;
     state.selectedBenchmarkId = bench.id;
     state.selectedBenchmarkMeta = bench;
+    state.stressReplayPoints = [];
     if (switchSourceToRun) {
       state.stressChartSource = 'run';
       document.querySelectorAll('#stressChartSourceSwitch .mode-btn').forEach(b => {
@@ -1224,18 +1376,23 @@
     }
     const startMs = (bench.startTs && bench.startTs > 0) ? bench.startTs : (bench.ts - (bench.durationSec || 60) * 1000);
     const res = await getJson(`/api/history?from=${startMs - 4000}&to=${bench.ts + 3000}&maxPoints=600`);
-    if (res && res.points) {
-      state.stressReplayPoints = res.points;
-    }
+    if (seq !== _replaySeq) return;
+    state.stressReplayPoints = (res && Array.isArray(res.points)) ? res.points : [];
     renderBenchmarkHistoryTable(state.diagnostics?.benchmarks || []);
     if (state.activeView === 'stress') renderStressLiveChart();
   }
 
   async function refreshSensors() {
-    const res = await getJson('/api/sensors');
-    if (!res) return;
-    state.sensors = res.sensors || [];
-    renderAllSensors();
+    if (_sensorsInFlight) return;
+    _sensorsInFlight = true;
+    try {
+      const res = await getJson('/api/sensors');
+      if (!res) return;
+      state.sensors = res.sensors || [];
+      renderAllSensors();
+    } finally {
+      _sensorsInFlight = false;
+    }
   }
 
   // ---------- Unified Header, Dropdowns & Stage Ribbon ----------
@@ -1280,8 +1437,6 @@
             const tid = parseInt(tab.dataset.msiId, 10);
             const matchScenario = !isBoost && (
               (activeMode === 'custom' || activeMode === 'manual') ? tid === 5 :
-              activeMode === 'performance' ? tid === 1 :
-              activeMode === 'silent' ? tid === 3 :
               (msiId === tid || (msiId === 0 && tid === 2))
             );
             tab.classList.toggle('active', matchScenario);
@@ -1398,11 +1553,12 @@
     if ($('wizStartWithWin')) $('wizStartWithWin').checked = cfg.startWithWindows !== false;
     if ($('wizEnableAlerts')) $('wizEnableAlerts').checked = cfg.enableAlerts !== false;
 
-    const grantDefault = !cfg.adminElevationDeclined;
+    const grantDefault = !cfg.firstRunSetupCompleted ? !cfg.adminElevationDeclined : isAdm;
     if ($('wizRadAdmin')) $('wizRadAdmin').checked = grantDefault;
     if ($('wizRadStd')) $('wizRadStd').checked = !grantDefault;
     if ($('wizOptAdminCard')) $('wizOptAdminCard').classList.toggle('active', grantDefault);
     if ($('wizOptStdCard')) $('wizOptStdCard').classList.toggle('active', !grantDefault);
+    if ($('btnCloseSetupWizard')) $('btnCloseSetupWizard').classList.toggle('hidden', !cfg.firstRunSetupCompleted);
     if ($('wizStatusMsg')) {
       $('wizStatusMsg').textContent = isAdm
         ? 'Already running with full Administrator access & silent startup.'
@@ -1512,9 +1668,19 @@
       if ($('stLiveCpuPwr')) {
         $('stLiveCpuPwr').textContent = `${c.cpuLoadPct.toFixed(0)}% · ${c.cpuPowerW.toFixed(1)}W · ${(c.cpuClockMhz / 1000).toFixed(2)} GHz`;
       }
-      $('stLiveGpu').textContent = `${toDispTemp(c.gpuTempC).toFixed(1)} / ${toDispTemp(pGpu).toFixed(1)} ${tempSym()}`;
+      const isGpuD3 = c.gpuPState === 'D3 Sleep';
+      const hasGpuTemp = c.gpuTempC > 1;
+      if (isGpuD3) {
+        $('stLiveGpu').textContent = pGpu > 1 ? `D3 Sleep / Pk ${toDispTemp(pGpu).toFixed(1)} ${tempSym()}` : 'D3 Sleep';
+      } else if (!hasGpuTemp && !hasDgpu) {
+        $('stLiveGpu').textContent = 'No Sensor';
+      } else {
+        $('stLiveGpu').textContent = `${toDispTemp(c.gpuTempC).toFixed(1)} / ${toDispTemp(pGpu).toFixed(1)} ${tempSym()}`;
+      }
       const dLoad = c.discreteGpuLoadPct ?? c.gpuLoadPct ?? 0;
-      $('stLiveGpuPwr').textContent = `${dLoad.toFixed(0)}% · ${c.gpuPowerW.toFixed(0)}/${(c.gpuPowerLimitW || id?.gpuMaxPowerW || 60).toFixed(0)}W · ${c.gpuClockMhz.toFixed(0)}MHz`;
+      $('stLiveGpuPwr').textContent = isGpuD3
+        ? `RTD3 Suspended · 0W`
+        : `${dLoad.toFixed(0)}% · ${c.gpuPowerW.toFixed(0)}/${(c.gpuPowerLimitW || id?.gpuMaxPowerW || 60).toFixed(0)}W · ${c.gpuClockMhz.toFixed(0)}MHz`;
       if ($('stLiveIgpuRam')) {
         const gflTxt = gflops > 0 ? `${gflops >= 1000 ? (gflops / 1000).toFixed(2) + ' TFLOPS' : gflops.toFixed(0) + ' GFLOPS'}` : `RAM ${c.ramLoadPct.toFixed(0)}%`;
         const iTxt = id?.hasHybridDualGpu
@@ -1528,21 +1694,40 @@
       $('stLiveCombW').textContent = `${curCombW.toFixed(0)}W · Pk ${pCombW.toFixed(0)}W · ${throtTxt}`;
       if (b && b.statusMessage) $('stressLiveMsgBox').textContent = b.statusMessage;
 
+      const fScale = state.settings?.tempUnit === 'F' ? 9 / 5 : 1;
       const tjMax = id?.cpuTjMaxC || 100.0;
       const gpuLim = id?.gpuThermalLimitC || 87.0;
       const maxRpm = id?.fanMaxRatedRpm || 5600.0;
       const cpuMargin = Math.max(0, tjMax - c.cpuTempC);
       const gpuMargin = Math.max(0, gpuLim - c.gpuTempC);
-      if ($('stCpuHeadroomTxt')) $('stCpuHeadroomTxt').textContent = `${cpuMargin.toFixed(1)}°C to TjMax (${tjMax.toFixed(0)}°C)`;
+      if ($('stCpuHeadroomTxt')) $('stCpuHeadroomTxt').textContent = `${(cpuMargin * fScale).toFixed(1)}${tempSym()} to TjMax (${toDispTemp(tjMax).toFixed(0)}${tempSym()})`;
       if ($('stCpuHeadroomBar')) {
         $('stCpuHeadroomBar').style.width = `${Math.min(100, Math.max(5, (c.cpuTempC / tjMax) * 100)).toFixed(0)}%`;
         $('stCpuHeadroomBar').className = c.cpuTempC >= 93 ? 'therm-bar-fill hot' : c.cpuTempC >= 85 ? 'therm-bar-fill warm' : 'therm-bar-fill cpu-cool';
       }
-      if ($('stGpuHeadroomTxt')) $('stGpuHeadroomTxt').textContent = `${gpuMargin.toFixed(1)}°C to Target (${gpuLim.toFixed(0)}°C)`;
-      if ($('stGpuHeadroomBar')) $('stGpuHeadroomBar').style.width = `${Math.min(100, Math.max(5, (c.gpuTempC / gpuLim) * 100)).toFixed(0)}%`;
-      const pkRpmNote = running && b.livePeakFanRpm > 0 ? ` (Pk ${b.livePeakFanRpm})` : ` (Max ${maxRpm.toFixed(0)})`;
-      if ($('stFanVelocityTxt')) $('stFanVelocityTxt').textContent = `${c.cpuFanRpm} / ${c.gpuFanRpm} RPM${pkRpmNote}`;
-      if ($('stFanVelocityBar')) $('stFanVelocityBar').style.width = `${Math.min(100, Math.max(5, (Math.max(c.cpuFanRpm, c.gpuFanRpm) / maxRpm) * 100)).toFixed(0)}%`;
+      if ($('stGpuHeadroomTxt')) {
+        if (isGpuD3) $('stGpuHeadroomTxt').textContent = 'D3 Sleep (RTD3)';
+        else if (!hasGpuTemp) $('stGpuHeadroomTxt').textContent = 'No Sensor';
+        else $('stGpuHeadroomTxt').textContent = `${(gpuMargin * fScale).toFixed(1)}${tempSym()} to Target (${toDispTemp(gpuLim).toFixed(0)}${tempSym()})`;
+      }
+      if ($('stGpuHeadroomBar')) {
+        $('stGpuHeadroomBar').style.width = (isGpuD3 || !hasGpuTemp)
+          ? '5%'
+          : `${Math.min(100, Math.max(5, (c.gpuTempC / gpuLim) * 100)).toFixed(0)}%`;
+      }
+      if (!id?.hasHardwareFanRpm && id) {
+        if ($('stFanVelocityTxt')) $('stFanVelocityTxt').textContent = 'BIOS / Power-Plan Managed';
+        if ($('stFanVelocityBar')) $('stFanVelocityBar').style.width = '0%';
+      } else {
+        const pkRpmNote = running && b.livePeakFanRpm > 0 ? ` (Pk ${b.livePeakFanRpm})` : ` (Max ${maxRpm.toFixed(0)})`;
+        if ($('stFanVelocityTxt')) $('stFanVelocityTxt').textContent = `${c.cpuFanRpm} / ${c.gpuFanRpm} RPM${pkRpmNote}`;
+        if ($('stFanVelocityBar')) $('stFanVelocityBar').style.width = `${Math.min(100, Math.max(5, (Math.max(c.cpuFanRpm, c.gpuFanRpm) / maxRpm) * 100)).toFixed(0)}%`;
+      }
+      const boostLabel = $('chkStressAutoBoost')?.closest('label');
+      if (boostLabel && id) {
+        boostLabel.classList.toggle('hidden', !id.canControlFans);
+        if (!id.canControlFans) $('chkStressAutoBoost').checked = false;
+      }
     }
   }
 
@@ -1558,8 +1743,8 @@
       const runPts = (state.liveBuffer || []).filter(p => p.ts >= startCutoff);
       return runPts.length >= 2 ? runPts : (state.liveBuffer || []);
     }
-    if (state.stressChartSource === 'run' && state.stressReplayPoints && state.stressReplayPoints.length >= 2) {
-      return state.stressReplayPoints;
+    if (state.stressChartSource === 'run') {
+      return state.stressReplayPoints || [];
     }
     return state.liveBuffer || [];
   }
@@ -1572,7 +1757,7 @@
 
     const series = [
       { key: 'cpuTempC', label: 'CPU Temp', unit: sym, unitKey: 'C', color: '#38bdf8', axis: 'left', fill: true, get: p => toDispTemp(p.cpuTempC) },
-      { key: 'gpuTempC', label: 'GPU Temp', unit: sym, unitKey: 'C', color: '#10b981', axis: 'left', fill: false, get: p => toDispTemp(p.gpuTempC) }
+      { key: 'gpuTempC', label: 'GPU Temp', unit: sym, unitKey: 'C', color: '#10b981', axis: 'left', fill: false, get: p => p.gpuTempC > 1 ? toDispTemp(p.gpuTempC) : null }
     ];
 
     if (state.stressRightMetric === 'fan') {
@@ -1594,7 +1779,9 @@
         baseSub = `Live Test Stream (${pts.length}s) • Hover to inspect`;
       } else if (state.stressChartSource === 'run' && state.selectedBenchmarkMeta) {
         const bm = state.selectedBenchmarkMeta;
-        baseSub = `Replay: ${fmtStressMode(bm.mode)} (${fmtDateTime(bm.ts)}) • Peak ${toDispTemp(bm.peakCpuTempC).toFixed(1)}${sym}`;
+        baseSub = pts.length >= 2
+          ? `Replay: ${fmtStressMode(bm.mode)} (${fmtDateTime(bm.ts)}) • Peak ${toDispTemp(bm.peakCpuTempC).toFixed(1)}${sym}`
+          : `Replay: ${fmtStressMode(bm.mode)} — No samples recorded for this run`;
       }
       const rightLegends = series
         .filter(s => s.axis === 'right')
@@ -1662,7 +1849,7 @@
 
     if (isFinite(state.sessionCpuMin)) {
       const specCpu = id
-        ? `${id.physicalCores || 8}C/${id.logicalCores}T • ${id.cpuTdpWatts.toFixed(0)}/${id.cpuPl2Watts.toFixed(0)}W • TjMax ${(id.cpuTjMaxC || 100).toFixed(0)}° • `
+        ? `${id.physicalCores || 8}C/${id.logicalCores}T • ${id.cpuTdpWatts.toFixed(0)}/${id.cpuPl2Watts.toFixed(0)}W • TjMax ${toDispTemp(id.cpuTjMaxC || 100).toFixed(0)}${tempSym()} • `
         : '';
       $('ovCpuMinMax').textContent = `${specCpu}Min ${toDispTemp(state.sessionCpuMin).toFixed(0)}°/Max ${toDispTemp(state.sessionCpuMax).toFixed(0)}°`;
     }
@@ -1752,7 +1939,20 @@
       if ($('ovGpuStatsRow')) $('ovGpuStatsRow').classList.remove('hidden');
       if ($('ovGpuUtilSubbarWrap')) $('ovGpuUtilSubbarWrap').classList.remove('hidden');
 
-      if (hasGpuTemp) {
+      const isD3Sleep = c.gpuPState === 'D3 Sleep';
+      if (isD3Sleep) {
+        if ($('ovGpuTempBarWrap')) $('ovGpuTempBarWrap').classList.add('hidden');
+        $('ovGpuTemp').textContent = 'D3';
+        if ($('ovGpuTempUnit')) $('ovGpuTempUnit').textContent = '';
+        $('ovGpuLoad').textContent = 'SLEEP';
+        $('ovGpuLoad').style.color = '#38bdf8';
+        $('ovGpuClock').textContent = 'RTD3 Off';
+        $('ovGpuPower').textContent = '0.0W (Sleep)';
+        gpuArc.setAttribute('stroke-dasharray', '12 360');
+        gpuArc.setAttribute('stroke', '#38bdf8');
+        gpuBadge.textContent = 'SLEEPING';
+        gpuBadge.className = 'status-badge info';
+      } else if (hasGpuTemp) {
         if ($('ovGpuTempBarWrap')) $('ovGpuTempBarWrap').classList.remove('hidden');
         $('ovGpuTemp').textContent = toDispTemp(c.gpuTempC).toFixed(1);
         if ($('ovGpuTempUnit')) $('ovGpuTempUnit').textContent = tempSym();
@@ -1768,15 +1968,20 @@
         gpuArc.setAttribute('stroke-dasharray', `${((Math.max(4, dGpuLoad) / 100.0) * hexPerim).toFixed(1)} 360`);
       }
 
-      $('ovGpuClock').textContent = c.gpuClockMhz > 0 ? `${c.gpuClockMhz.toFixed(0)} MHz` : 'Active';
-      const gpuLoadEl = $('ovGpuLoad');
-      gpuLoadEl.style.color = dGpuLoad >= 92 ? '#f43f5e' : dGpuLoad >= 78 ? '#f59e0b' : '#10b981';
-      const ratedTgp = (c.gpuPowerLimitW || id?.gpuMaxPowerW || 0);
-      $('ovGpuPower').textContent = c.gpuPowerW > 0
-        ? (ratedTgp > 0 ? `${c.gpuPowerW.toFixed(1)}/${ratedTgp.toFixed(0)}W` : `${c.gpuPowerW.toFixed(1)}W`)
-        : 'dGPU';
+      if (!isD3Sleep) {
+        $('ovGpuClock').textContent = c.gpuClockMhz > 0 ? `${c.gpuClockMhz.toFixed(0)} MHz` : 'Active';
+        const gpuLoadEl = $('ovGpuLoad');
+        gpuLoadEl.style.color = dGpuLoad >= 92 ? '#f43f5e' : dGpuLoad >= 78 ? '#f59e0b' : '#10b981';
+        const ratedTgp = (c.gpuPowerLimitW || id?.gpuMaxPowerW || 0);
+        $('ovGpuPower').textContent = c.gpuPowerW > 0
+          ? (ratedTgp > 0 ? `${c.gpuPowerW.toFixed(1)}/${ratedTgp.toFixed(0)}W` : `${c.gpuPowerW.toFixed(1)}W`)
+          : 'dGPU';
+      }
 
-      if ($('ovGpuUtilTitle')) $('ovGpuUtilTitle').textContent = hasDualGpu ? 'dGPU (RTX) UTIL' : 'GPU UTILIZATION';
+      const dgpuVendorTag = /NVIDIA|GeForce|RTX|GTX|Quadro/i.test(id?.gpuName || '')
+        ? (/RTX/i.test(id?.gpuName || '') ? ' (RTX)' : ' (NVIDIA)')
+        : (/AMD|Radeon/i.test(id?.gpuName || '') ? ' (AMD)' : (/Arc/i.test(id?.gpuName || '') ? ' (Arc)' : ''));
+      if ($('ovGpuUtilTitle')) $('ovGpuUtilTitle').textContent = hasDualGpu ? `dGPU${dgpuVendorTag} UTIL` : 'GPU UTILIZATION';
       if ($('ovGpuUtilBarLbl')) $('ovGpuUtilBarLbl').textContent = `${dGpuLoad.toFixed(1)}%`;
       if ($('ovGpuUtilBar')) {
         $('ovGpuUtilBar').style.width = `${dGpuLoad.toFixed(1)}%`;
@@ -1800,7 +2005,9 @@
         }
       }
 
-      if (hasGpuTemp && (c.gpuTempC >= 85 || c.gpuThrottling)) {
+      if (isD3Sleep) {
+        $('ovGpuBar').className = 'therm-bar-fill cpu-cool';
+      } else if (hasGpuTemp && (c.gpuTempC >= 85 || c.gpuThrottling)) {
         gpuBadge.textContent = 'HOT';
         gpuBadge.className = 'status-badge danger';
         $('ovGpuBar').className = 'therm-bar-fill hot';
@@ -1816,11 +2023,11 @@
         $('ovGpuBar').className = 'therm-bar-fill gpu-fill';
         gpuArc.setAttribute('stroke', '#10b981');
       }
-      const gpuMinMax = (hasGpuTemp && isFinite(state.sessionGpuMin))
+      const gpuMinMax = (hasGpuTemp && !isD3Sleep && isFinite(state.sessionGpuMin))
         ? ` • Min ${toDispTemp(state.sessionGpuMin).toFixed(0)}° / Max ${toDispTemp(state.sessionGpuMax).toFixed(0)}°`
         : '';
       const vramTxt = c.gpuVramTotalMb > 0 ? `VRAM ${c.gpuVramUsedMb.toFixed(0)}/${c.gpuVramTotalMb.toFixed(0)} MB` : 'WDDM GPU';
-      const limTxt = hasGpuTemp && id?.gpuThermalLimitC > 0 ? ` • Limit ${id.gpuThermalLimitC.toFixed(0)}°C` : '';
+      const limTxt = hasGpuTemp && id?.gpuThermalLimitC > 0 ? ` • Limit ${toDispTemp(id.gpuThermalLimitC).toFixed(0)}${tempSym()}` : '';
       $('ovGpuVram').textContent = `${vramTxt}${limTxt}${gpuMinMax}`;
       $('ovGpuPstate').textContent = c.gpuPState || 'P0';
       $('ovGpuPstate').title = `P-State ${c.gpuPState}`;
@@ -1935,7 +2142,6 @@
     $('ovVitalNetBar').style.width = `${netBarPct.toFixed(0)}%`;
 
     const totW = c.cpuPowerW + c.gpuPowerW;
-    if ($('ovVitalTotalW')) $('ovVitalTotalW').textContent = `${totW.toFixed(0)} W Pkg`;
 
     // Quick Hardware Controls Card (Display Hz, Brightness, Battery/Power, System Drive)
     renderDisplayHzButtons('ovHzGroup');
@@ -1960,7 +2166,8 @@
       if (state.identity && !state.identity.hasBattery) {
         $('ovPwrSourceLbl').textContent = 'System Power Draw';
         $('ovPwrSourceVal').textContent = `AC • ${totW.toFixed(1)} W`;
-        $('ovBatteryBar').style.width = `${Math.min(100, Math.max(8, (totW / 160.0) * 100)).toFixed(0)}%`;
+        const deskRatedW = Math.max(80, (state.identity?.cpuPl2Watts || 85) + (state.identity?.gpuMaxPowerW || 60));
+        $('ovBatteryBar').style.width = `${Math.min(100, Math.max(8, (totW / deskRatedW) * 100)).toFixed(0)}%`;
       } else {
         $('ovPwrSourceLbl').textContent = c.acOnline ? 'AC Power Connected' : 'Battery Power';
         const rateStr = c.batteryRateW > 0.5 ? ` (${c.batteryRateW.toFixed(1)}W)` : '';
@@ -1994,6 +2201,9 @@
       btn.textContent = `${hz} Hz`;
       btn.addEventListener('click', async () => {
         const res = await postJson('/api/display/hz', { hz });
+        if (res && res.ok === false) {
+          flashMsg('settingsSaveMsg', `✕ ${res.message || 'Refresh rate declined by driver'}`);
+        }
         if (res && res.displayInfo) {
           state.displayInfo = res.displayInfo;
           if ($('ovHzGroup')) $('ovHzGroup').dataset.sig = '';
@@ -2016,8 +2226,13 @@
       $('coreCountLabel').textContent = cores.length;
       const grid = $('perCoreGrid');
       grid.innerHTML = '';
+      const isLight = document.documentElement.getAttribute('data-theme') === 'daylight';
       cores.forEach((ld, idx) => {
-        const col = ld >= 85 ? '#fb7185' : ld >= 50 ? '#fbbf24' : '#38bdf8';
+        const col = ld >= 85
+          ? (isLight ? '#dc2626' : '#fb7185')
+          : ld >= 50
+            ? (isLight ? '#b45309' : '#fbbf24')
+            : (isLight ? '#0284c7' : '#38bdf8');
         const div = document.createElement('div');
         div.className = 'core-cell';
         div.style.borderLeft = `2.5px solid ${col}`;
@@ -2119,7 +2334,7 @@
       }
     }
 
-    ['fanModeCards', 'manualSlidersBox', 'btnApplyCustomCurve', 'btnCopyPresetToCustom', 'btnRestorePlanAuto', 'btnFanCoolerBoostToggle'].forEach(elId => {
+    ['fanModeCards', 'manualSlidersBox', 'btnApplyCustomCurve', 'btnCopyPresetToCustom', 'btnRestorePlanAuto', 'btnFanCoolerBoostToggle', 'fanCurveCanvas'].forEach(elId => {
       if ($(elId)) $(elId).classList.toggle('fan-controls-readonly', !canCtrl);
     });
 
@@ -2153,8 +2368,10 @@
       const cpuMar = Math.max(0, tj - c.cpuTempC);
       const gpuMar = Math.max(0, gl - c.gpuTempC);
       const totPkgW = c.cpuPowerW + c.gpuPowerW;
-      if ($('fnMarginCpu')) $('fnMarginCpu').textContent = `${cpuMar.toFixed(1)} °C`;
-      if ($('fnMarginGpu')) $('fnMarginGpu').textContent = hasGpuTemp ? `${gpuMar.toFixed(1)} °C` : 'No Sensor';
+      const fScale = state.settings?.tempUnit === 'F' ? 9 / 5 : 1;
+      const totRatedW = Math.max(80, (id?.cpuPl2Watts || 85) + (id?.gpuMaxPowerW || 60));
+      if ($('fnMarginCpu')) $('fnMarginCpu').textContent = `${(cpuMar * fScale).toFixed(1)} ${tempSym()}`;
+      if ($('fnMarginGpu')) $('fnMarginGpu').textContent = hasGpuTemp ? `${(gpuMar * fScale).toFixed(1)} ${tempSym()}` : 'No Sensor';
       if ($('fnTotalPkgW')) $('fnTotalPkgW').textContent = `${totPkgW.toFixed(1)} W`;
       if ($('fnMarginCpuBarTxt')) $('fnMarginCpuBarTxt').textContent = `${toDispTemp(c.cpuTempC).toFixed(1)} / ${toDispTemp(tj).toFixed(0)} ${tempSym()}`;
       if ($('fnMarginCpuBar')) {
@@ -2173,8 +2390,8 @@
           ? (c.gpuTempC >= 85 ? 'therm-bar-fill hot' : c.gpuTempC >= 78 ? 'therm-bar-fill warm' : 'therm-bar-fill gpu-fill')
           : 'therm-bar-fill gpu-fill';
       }
-      if ($('fnPkgLoadBarTxt')) $('fnPkgLoadBarTxt').textContent = `${totPkgW.toFixed(1)} / 145 W`;
-      if ($('fnPkgLoadBar')) $('fnPkgLoadBar').style.width = `${Math.min(100, Math.max(4, (totPkgW / 145.0) * 100)).toFixed(0)}%`;
+      if ($('fnPkgLoadBarTxt')) $('fnPkgLoadBarTxt').textContent = `${totPkgW.toFixed(1)} / ${totRatedW.toFixed(0)} W`;
+      if ($('fnPkgLoadBar')) $('fnPkgLoadBar').style.width = `${Math.min(100, Math.max(4, (totPkgW / totRatedW) * 100)).toFixed(0)}%`;
       if ($('fnBackendSource')) $('fnBackendSource').textContent = c.fanSource || 'Hardware EC';
     }
     if (fc) {
@@ -2196,18 +2413,35 @@
     };
 
     canvas.addEventListener('mousedown', e => {
+      if (!state.identity?.canControlFans) return;
       const { r, pad, pw, ph } = getPlot();
       const mx = e.clientX - r.left, my = e.clientY - r.top;
       const isCpu = state.editingCurveChannel === 'cpu';
-      const temps = isCpu ? state.editCpuTemps : state.editGpuTemps;
-      const duties = isCpu ? state.editCpuDuties : state.editGpuDuties;
+      const fc = state.fanControl;
+      const mode = fc?.mode || 'auto';
+      const showEditable = mode === 'custom' || state.curveDirty;
+      const dispTemps = showEditable
+        ? (isCpu ? state.editCpuTemps : state.editGpuTemps)
+        : (isCpu ? (fc?.cpuCurveTemps || state.editCpuTemps) : (fc?.gpuCurveTemps || state.editGpuTemps));
+      const dispDuties = showEditable
+        ? (isCpu ? state.editCpuDuties : state.editGpuDuties)
+        : (isCpu ? (fc?.cpuCurveDuties || state.editCpuDuties) : (fc?.gpuCurveDuties || state.editGpuDuties));
 
       let bestIdx = -1, bestDist = 26;
       for (let i = 0; i < 6; i++) {
-        const nx = pad.left + ((temps[i] - 20) / 80.0) * pw;
-        const ny = pad.top + ph - (duties[i] / 100.0) * ph;
+        const nx = pad.left + ((dispTemps[i] - 20) / 80.0) * pw;
+        const ny = pad.top + ph - (dispDuties[i] / 100.0) * ph;
         const dist = Math.hypot(mx - nx, my - ny);
         if (dist < bestDist) { bestDist = dist; bestIdx = i; }
+      }
+      if (bestIdx >= 0 && !showEditable) {
+        if (isCpu) {
+          state.editCpuTemps = dispTemps.slice();
+          state.editCpuDuties = dispDuties.slice();
+        } else {
+          state.editGpuTemps = dispTemps.slice();
+          state.editGpuDuties = dispDuties.slice();
+        }
       }
       state.draggingNodeIdx = bestIdx;
     });
@@ -2276,7 +2510,7 @@
       const x = pad.left + (pw / 4) * i;
       ctx.beginPath(); ctx.moveTo(x, pad.top); ctx.lineTo(x, pad.top + ph); ctx.stroke();
       ctx.textAlign = 'center';
-      ctx.fillText(`${20 + i * 20}°C`, x, pad.top + ph + 19);
+      ctx.fillText(`${toDispTemp(20 + i * 20).toFixed(0)}${tempSym()}`, x, pad.top + ph + 19);
     }
 
     const lineCol = isCpu ? '#38bdf8' : '#10b981';
@@ -2308,20 +2542,27 @@
     if (state.current) {
       const liveTemp = isCpu ? state.current.cpuTempC : state.current.gpuTempC;
       const liveDuty = isCpu ? state.current.cpuFanDutyPct : state.current.gpuFanDutyPct;
-      const lx = xOf(liveTemp), ly = yOf(liveDuty);
+      const hasLiveTemp = isCpu || liveTemp > 1;
+      const lx = xOf(hasLiveTemp ? liveTemp : 20), ly = yOf(liveDuty);
 
-      ctx.save();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.6)';
-      ctx.beginPath(); ctx.moveTo(lx, pad.top); ctx.lineTo(lx, pad.top + ph); ctx.stroke();
-      ctx.restore();
+      if (hasLiveTemp) {
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.6)';
+        ctx.beginPath(); ctx.moveTo(lx, pad.top); ctx.lineTo(lx, pad.top + ph); ctx.stroke();
+        ctx.restore();
+      }
 
-      ctx.fillStyle = '#f59e0b';
+      ctx.fillStyle = isLight ? '#d97706' : '#f59e0b';
       ctx.beginPath(); ctx.arc(lx, ly, 5.5, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#fbbf24';
+      ctx.fillStyle = isLight ? '#b45309' : '#fbbf24';
       ctx.font = 'bold 10.5px "Segoe UI", sans-serif';
-      ctx.textAlign = liveTemp > 78 ? 'right' : 'left';
-      ctx.fillText(`Live: ${liveTemp.toFixed(0)}°C → ${liveDuty}%`, liveTemp > 78 ? lx - 9 : lx + 9, Math.max(pad.top + 12, ly - 6));
+      const labelTxt = hasLiveTemp
+        ? `Live: ${toDispTemp(liveTemp).toFixed(0)}${tempSym()} → ${liveDuty}%`
+        : `Live: ${state.current.gpuPState === 'D3 Sleep' ? 'D3 Sleep' : 'N/A'} → ${liveDuty}%`;
+      const alignRight = hasLiveTemp && liveTemp > 78;
+      ctx.textAlign = alignRight ? 'right' : 'left';
+      ctx.fillText(labelTxt, alignRight ? lx - 9 : lx + 9, Math.max(pad.top + 12, ly - 6));
     }
 
     // Draggable 6 Curve Nodes
@@ -2348,13 +2589,13 @@
     if (!d) return;
 
     const hexPerim = 324.0;
-    const col = d.healthTone === 'good' ? '#10b981' : d.healthTone === 'warn' ? '#f59e0b' : '#f43f5e';
+    const col = d.healthTone === 'info' ? '#38bdf8' : d.healthTone === 'good' ? '#10b981' : d.healthTone === 'warn' ? '#f59e0b' : '#f43f5e';
     $('diagScoreArc').setAttribute('stroke', col);
     $('diagScoreArc').setAttribute('stroke-dasharray', `${((d.thermalHealthScore / 100) * hexPerim).toFixed(1)} 360`);
-    $('diagScoreCircle').textContent = d.thermalHealthScore;
+    $('diagScoreCircle').textContent = d.totalSamples > 0 ? d.thermalHealthScore : '--';
     if ($('diagGradeBadge')) {
       $('diagGradeBadge').textContent = d.healthGrade;
-      $('diagGradeBadge').className = `status-badge ${d.healthTone === 'warn' ? 'warn' : d.healthTone === 'danger' ? 'danger' : 'good'}`;
+      $('diagGradeBadge').className = `status-badge ${d.healthTone === 'info' ? 'info' : d.healthTone === 'warn' ? 'warn' : d.healthTone === 'danger' ? 'danger' : 'good'}`;
     }
     $('diagTrackedSpanLabel').textContent = `${d.drift?.spanSummary || '0m'} • ${d.totalSamples.toLocaleString()} samples`;
 
@@ -2363,7 +2604,7 @@
     (d.findings || []).forEach((txt, idx) => {
       const div = document.createElement('div');
       div.className = 'finding-chip';
-      const icon = txt.startsWith('Active Profiles') ? '⚡'
+      const icon = txt.startsWith('Active Profile') ? '⚡'
         : txt.includes('throttling') || txt.includes('limit time') ? '🛡'
         : txt.startsWith('Steady idle') ? '🌡'
         : '🔥';
@@ -2375,16 +2616,22 @@
       fl.appendChild(div);
     });
 
-    $('diagIdleBase').textContent = `${toDispTemp(d.idleCpuBaselineC).toFixed(1)}${tempSym()} / ${toDispTemp(d.idleGpuBaselineC).toFixed(1)}${tempSym()}`;
-    $('diagLoadBase').textContent = `${toDispTemp(d.loadCpuBaselineC).toFixed(1)}${tempSym()} @ ${d.sustainedLoadClockGhz.toFixed(2)} GHz`;
+    if (d.totalSamples > 0) {
+      const gpuIdleTxt = d.idleGpuBaselineC > 1 ? `${toDispTemp(d.idleGpuBaselineC).toFixed(1)}${tempSym()}` : '--';
+      $('diagIdleBase').textContent = `${toDispTemp(d.idleCpuBaselineC).toFixed(1)}${tempSym()} / ${gpuIdleTxt}`;
+      $('diagLoadBase').textContent = `${toDispTemp(d.loadCpuBaselineC).toFixed(1)}${tempSym()} @ ${d.sustainedLoadClockGhz.toFixed(2)} GHz`;
+    } else {
+      $('diagIdleBase').textContent = '-- / --';
+      $('diagLoadBase').textContent = '-- @ -- GHz';
+    }
     $('diagOver92').textContent = `${d.cpuTimeOver92Pct.toFixed(2)}%`;
     $('diagThrottlePct').textContent = `${d.cpuThrottleTimePct.toFixed(2)}%`;
 
     if ($('hbIdleBar')) {
-      $('hbIdleBar').style.width = `${Math.min(100, d.idleCpuBaselineC)}%`;
+      $('hbIdleBar').style.width = d.totalSamples > 0 ? `${Math.min(100, d.idleCpuBaselineC)}%` : '0%';
       $('hbIdleBar').className = d.idleCpuBaselineC >= 72 ? 'therm-bar-fill hot' : d.idleCpuBaselineC >= 62 ? 'therm-bar-fill warm' : 'therm-bar-fill cpu-cool';
     }
-    if ($('hbLoadBar')) $('hbLoadBar').style.width = `${Math.min(100, d.loadCpuBaselineC)}%`;
+    if ($('hbLoadBar')) $('hbLoadBar').style.width = d.totalSamples > 0 ? `${Math.min(100, d.loadCpuBaselineC)}%` : '0%';
     if ($('hbOver92Bar')) $('hbOver92Bar').style.width = `${Math.max(2, Math.min(100, d.cpuTimeOver92Pct))}%`;
     if ($('hbThrottleBar')) $('hbThrottleBar').style.width = `${Math.max(2, Math.min(100, d.cpuThrottleTimePct))}%`;
 
@@ -2407,6 +2654,14 @@
         $('driftCpuBar').className = dr.recentOverallCpuC >= 88 ? 'therm-bar-fill hot' : dr.recentOverallCpuC >= 80 ? 'therm-bar-fill warm' : 'therm-bar-fill cpu-cool';
       }
       if ($('driftGpuBar')) $('driftGpuBar').style.width = `${Math.min(100, Math.max(8, dr.recentOverallGpuC))}%`;
+      if ($('driftCwBar')) $('driftCwBar').style.width = `${Math.min(100, Math.max(4, (dr.recentCPerWatt || 0) * 28))}%`;
+    } else {
+      $('driftCpuVals').textContent = `-- → -- ${tempSym()}`;
+      $('driftGpuVals').textContent = `-- → -- ${tempSym()}`;
+      $('driftCwVals').textContent = `-- → -- °C/W`;
+      if ($('driftCpuBar')) $('driftCpuBar').style.width = '0%';
+      if ($('driftGpuBar')) $('driftGpuBar').style.width = '0%';
+      if ($('driftCwBar')) $('driftCwBar').style.width = '0%';
     }
 
     const pmBody = $('planMatrixBody');
@@ -2420,7 +2675,7 @@
         <td class="num">${toDispTemp(row.avgIdleCpuC).toFixed(1)} ${tempSym()}</td>
         <td class="num">${toDispTemp(row.avgLoadCpuC).toFixed(1)} ${tempSym()}</td>
         <td class="num">${toDispTemp(row.maxCpuC).toFixed(1)} ${tempSym()}</td>
-        <td class="num">${toDispTemp(row.maxGpuC).toFixed(1)} ${tempSym()}</td>
+        <td class="num">${row.maxGpuC > 1 ? `${toDispTemp(row.maxGpuC).toFixed(1)} ${tempSym()}` : '—'}</td>
         <td class="num">${(row.avgClockMhz / 1000).toFixed(2)} GHz</td>
       `;
       pmBody.appendChild(tr);
@@ -2463,11 +2718,11 @@
         <td><span style="color:var(--amber)">${esc(b.msiPlan || b.winPlan)}</span><small style="color:var(--text-dim)">${esc(fanSub)}</small></td>
         <td class="num"><strong>${toDispTemp(b.peakCpuTempC).toFixed(1)}${tempSym()}</strong></td>
         <td class="num">${cpuW}</td>
-        <td class="num"><strong>${toDispTemp(b.peakGpuTempC).toFixed(1)}${tempSym()}</strong></td>
+        <td class="num"><strong>${b.peakGpuTempC > 1 ? `${toDispTemp(b.peakGpuTempC).toFixed(1)}${tempSym()}` : '—'}</strong></td>
         <td class="num">${gpuW}</td>
         <td class="num">${gflCell}</td>
         <td class="num" style="color:#10b981">-${((b.cooldownDropC || 0) * (state.settings?.tempUnit === 'F' ? 9 / 5 : 1)).toFixed(1)}°</td>
-        <td class="num"><span class="status-badge ${scBadge}" title="${esc(vrd + throtHint)}">${vrd} ${b.score}</span></td>
+        <td class="num"><span class="status-badge ${scBadge}" title="${esc(vrd + throtHint)}">${esc(vrd)} ${esc(b.score)}</span></td>
         <td class="num"><button class="row-del-btn" data-del-bench="${b.id}" title="Delete this run">✕</button></td>
       `;
       tr.addEventListener('click', e => {
@@ -2520,24 +2775,33 @@
     const selA = $('abSelectA'), selB = $('abSelectB');
     selA.innerHTML = ''; selB.innerHTML = '';
     options.forEach((o, i) => {
-      selA.add(new Option(o.label, `${o.from}|${o.to}|${o.label}`, i === 0, i === 0));
-      selB.add(new Option(o.label, `${o.from}|${o.to}|${o.label}`, i === 1, i === 1));
+      const val = JSON.stringify({ from: o.from, to: o.to, label: o.label });
+      selA.add(new Option(o.label, val, i === 0, i === 0));
+      selB.add(new Option(o.label, val, i === 1, i === 1));
     });
     runAbComparison();
   }
 
   async function runAbComparison(customOverride) {
+    const seq = ++_abCompareSeq;
     let fA, tA, lA, fB, tB, lB;
     if (customOverride && customOverride.fromA) {
       ({ fromA: fA, toA: tA, labelA: lA, fromB: fB, toB: tB, labelB: lB } = customOverride);
     } else {
       const vA = $('abSelectA').value, vB = $('abSelectB').value;
       if (!vA || !vB) return;
-      [fA, tA, lA] = vA.split('|');
-      [fB, tB, lB] = vB.split('|');
+      try {
+        const pA = JSON.parse(vA);
+        const pB = JSON.parse(vB);
+        fA = pA.from; tA = pA.to; lA = pA.label;
+        fB = pB.from; tB = pB.to; lB = pB.label;
+      } catch {
+        [fA, tA, lA] = vA.split('|');
+        [fB, tB, lB] = vB.split('|');
+      }
     }
     const res = await getJson(`/api/compare?fromA=${fA}&toA=${tA}&labelA=${encodeURIComponent(lA)}&fromB=${fB}&toB=${tB}&labelB=${encodeURIComponent(lB)}`);
-    if (!res) return;
+    if (!res || seq !== _abCompareSeq) return;
 
     const a = res.winA, b = res.winB;
     $('abColA').textContent = `${a.label} (${fmtShortDurMin(a.durationMinutes)})`;
@@ -2563,31 +2827,47 @@
       }
     }
 
+    const hasGpuCompare = a.avgGpuC > 1 || b.avgGpuC > 1;
     const rows = [
       { name: 'Average CPU Temperature', va: toDispTemp(a.avgCpuC), vb: toDispTemp(b.avgCpuC), u: sym, dec: 1, lowerBetter: true },
       { name: '95th Percentile (P95) CPU Temp', va: toDispTemp(a.p95CpuC), vb: toDispTemp(b.p95CpuC), u: sym, dec: 1, lowerBetter: true },
       { name: 'Peak CPU Temperature', va: toDispTemp(a.maxCpuC), vb: toDispTemp(b.maxCpuC), u: sym, dec: 1, lowerBetter: true },
-      { name: 'Average GPU Temperature', va: toDispTemp(a.avgGpuC), vb: toDispTemp(b.avgGpuC), u: sym, dec: 1, lowerBetter: true },
+      hasGpuCompare
+        ? { name: 'Average GPU Temperature', va: a.avgGpuC > 1 ? toDispTemp(a.avgGpuC) : null, vb: b.avgGpuC > 1 ? toDispTemp(b.avgGpuC) : null, u: sym, dec: 1, lowerBetter: true }
+        : { name: 'Average GPU Temperature', va: null, vb: null, u: sym, dec: 1, lowerBetter: true },
       { name: 'Sustained CPU Clock Speed', va: a.avgClockGhz, vb: b.avgClockGhz, u: 'GHz', dec: 2, lowerBetter: false },
       { name: 'Thermal Resistance', va: a.avgCpuCPerWatt || 0, vb: b.avgCpuCPerWatt || 0, u: '°C/W', dec: 2, lowerBetter: true },
       { name: 'Average Fan Speed', va: a.avgFanRpm || 0, vb: b.avgFanRpm || 0, u: 'RPM', dec: 0, lowerBetter: true },
-      { name: 'Time ≥ 85°C Hot', va: a.Over85Pct ?? a.over85Pct ?? 0, vb: b.Over85Pct ?? b.over85Pct ?? 0, u: '%', dec: 1, lowerBetter: true },
+      { name: `Time ≥ ${toDispTemp(85).toFixed(0)}${sym} Hot`, va: a.Over85Pct ?? a.over85Pct ?? 0, vb: b.Over85Pct ?? b.over85Pct ?? 0, u: '%', dec: 1, lowerBetter: true },
       { name: 'Average Combined Power', va: a.avgCpuPowerW + a.avgGpuPowerW, vb: b.avgCpuPowerW + b.avgGpuPowerW, u: 'W', dec: 1, lowerBetter: null }
     ];
 
     const tbody = $('abCompareBody');
     tbody.innerHTML = '';
-    rows.forEach(r => {
-      const diff = r.vb - r.va;
-      const diffThresh = r.u === '°C/W' ? 0.08 : r.u === 'RPM' ? 120 : r.u === '%' ? 1.0 : (isF ? 0.9 : 0.5);
-      const warmThresh = r.u === '°C/W' ? 0.15 : r.u === 'RPM' ? 250 : r.u === '%' ? 2.5 : (isF ? 2.7 : 1.5);
-      let col = 'var(--text-main)';
-      if (r.lowerBetter === true) col = diff <= -diffThresh ? '#10b981' : diff >= warmThresh ? '#f43f5e' : 'var(--text-main)';
-      else if (r.lowerBetter === false) col = diff >= 0.05 ? '#10b981' : diff <= -0.1 ? '#f43f5e' : 'var(--text-main)';
-      const tr = document.createElement('tr');
-      tr.innerHTML = `<td><strong>${r.name}</strong></td><td class="num">${r.va.toFixed(r.dec)} ${r.u}</td><td class="num">${r.vb.toFixed(r.dec)} ${r.u}</td><td class="num"><strong style="color:${col}">${diff > 0 ? '+' : ''}${diff.toFixed(r.dec)} ${r.u}</strong></td>`;
-      tbody.appendChild(tr);
-    });
+    if (a.sampleCount === 0 || b.sampleCount === 0) {
+      const emptyTr = document.createElement('tr');
+      emptyTr.innerHTML = `<td colspan="4" style="text-align:center;color:var(--text-muted);padding:14px">No samples available in one or both selected windows.</td>`;
+      tbody.appendChild(emptyTr);
+    } else {
+      rows.forEach(r => {
+        const tr = document.createElement('tr');
+        if (r.va == null || r.vb == null) {
+          const vaTxt = r.va != null ? `${r.va.toFixed(r.dec)} ${r.u}` : '—';
+          const vbTxt = r.vb != null ? `${r.vb.toFixed(r.dec)} ${r.u}` : '—';
+          tr.innerHTML = `<td><strong>${r.name}</strong></td><td class="num">${vaTxt}</td><td class="num">${vbTxt}</td><td class="num"><strong style="color:var(--text-muted)">—</strong></td>`;
+          tbody.appendChild(tr);
+          return;
+        }
+        const diff = r.vb - r.va;
+        const diffThresh = r.u === '°C/W' ? 0.08 : r.u === 'RPM' ? 120 : r.u === '%' ? 1.0 : (isF ? 0.9 : 0.5);
+        const warmThresh = r.u === '°C/W' ? 0.15 : r.u === 'RPM' ? 250 : r.u === '%' ? 2.5 : (isF ? 2.7 : 1.5);
+        let col = 'var(--text-main)';
+        if (r.lowerBetter === true) col = diff <= -diffThresh ? '#10b981' : diff >= warmThresh ? '#f43f5e' : 'var(--text-main)';
+        else if (r.lowerBetter === false) col = diff >= 0.05 ? '#10b981' : diff <= -0.1 ? '#f43f5e' : 'var(--text-main)';
+        tr.innerHTML = `<td><strong>${r.name}</strong></td><td class="num">${r.va.toFixed(r.dec)} ${r.u}</td><td class="num">${r.vb.toFixed(r.dec)} ${r.u}</td><td class="num"><strong style="color:${col}">${diff > 0 ? '+' : ''}${diff.toFixed(r.dec)} ${r.u}</strong></td>`;
+        tbody.appendChild(tr);
+      });
+    }
 
     if ($('abPlansFoot')) {
       $('abPlansFoot').textContent = `A: ${a.dominantPlans || '—'}  •  B: ${b.dominantPlans || '—'}`;
@@ -2607,9 +2887,10 @@
       const catLow = (s.category || '').toLowerCase();
       if (catF) {
         if (catF === 'memory' && !catLow.includes('memory') && !catLow.includes('storage') && !catLow.includes('disk')) return;
-        else if (catF === 'power' && !catLow.includes('power') && !catLow.includes('battery') && !catLow.includes('net')) return;
+        else if (catF === 'power' && (catLow.includes('fan') || catLow.includes('cool') || (!catLow.includes('power') && !catLow.includes('battery') && !catLow.includes('net')))) return;
         else if (catF === 'fan' && !catLow.includes('fan') && !catLow.includes('cool') && !catLow.includes('acoustic')) return;
-        else if ((catF === 'cpu' || catF === 'gpu') && !catLow.includes(catF)) return;
+        else if (catF === 'cpu' && !catLow.includes('cpu')) return;
+        else if (catF === 'gpu' && !catLow.includes('gpu') && !catLow.includes('graphics')) return;
       }
       if (q && !s.name.toLowerCase().includes(q) && !catLow.includes(q) && !s.displayText.toLowerCase().includes(q)) return;
       shown++;
@@ -2626,18 +2907,21 @@
         if (!hasRange) return '—';
         if (s.unit === 'KB/s') return fmtRateKbps(val);
         if (s.unit === '°C') return `${toDispTemp(val).toFixed(dec)} ${tempSym()}`;
-        return `${Number(val).toFixed(dec)} ${s.unit}`;
+        return `${Number(val).toFixed(dec)} ${esc(s.unit)}`;
       };
+      const curDisp = (s.unit === '°C' && state.settings?.tempUnit === 'F' && Number.isFinite(Number(s.current)))
+        ? `${toDispTemp(Number(s.current)).toFixed(dec)} ${tempSym()}`
+        : s.displayText;
       const badgeCls = s.status === 'hot' ? 'danger' : s.status === 'warm' ? 'warn' : s.status === 'info' ? 'info' : 'good';
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td>${esc(s.name)}</td>
-        <td class="num"><strong>${esc(s.displayText)}</strong></td>
+        <td class="num"><strong>${esc(curDisp)}</strong></td>
         <td class="num">${fmtCell(s.min)}</td>
         <td class="num">${fmtCell(s.avg)}</td>
         <td class="num">${fmtCell(s.max)}</td>
         <td style="color:var(--text-muted)">${esc(s.source)}</td>
-        <td><span class="status-badge ${badgeCls}">${s.status.toUpperCase()}</span></td>
+        <td><span class="status-badge ${badgeCls}">${esc(String(s.status || '').toUpperCase())}</span></td>
       `;
       tbody.appendChild(tr);
     });
@@ -2651,6 +2935,7 @@
     if (!s) return;
 
     applyTheme(s.theme || 'obsidian');
+    syncTempUnitLabels();
 
     document.querySelectorAll('#tempUnitGroup .chip').forEach(c => c.classList.toggle('active', c.dataset.tunit === (s.tempUnit || 'C')));
     document.querySelectorAll('#netUnitGroup .chip').forEach(c => c.classList.toggle('active', c.dataset.nunit === (s.netUnit || 'auto')));
@@ -2740,18 +3025,19 @@
   }
 
   async function saveSettingsFromForm() {
+    if (!state._loadedInitialSettings) return;
     const activeTheme = document.querySelector('#themeSwatches .theme-card.active')?.dataset.themePick || 'obsidian';
     const tempUnit = document.querySelector('#tempUnitGroup .chip.active')?.dataset.tunit || 'C';
     const netUnit = document.querySelector('#netUnitGroup .chip.active')?.dataset.nunit || 'auto';
     const trayMode = document.querySelector('#trayModeGroup .chip.active')?.dataset.tray || 'cpu';
 
     const activeInt = document.querySelector('#intervalPresets .chip.active');
-    let intMs = activeInt ? parseInt(activeInt.dataset.int, 10) : 2000;
-    if (intMs === -1) intMs = Math.max(500, parseInt($('customIntMsInput').value || '2000', 10));
+    let intMs = activeInt ? safeFiniteNum(activeInt.dataset.int, 2000) : 2000;
+    if (intMs === -1) intMs = Math.max(500, Math.round(safeFiniteNum($('customIntMsInput').value, 2000)));
 
     const activeRet = document.querySelector('#retentionPresets .chip.active');
-    let retDays = activeRet ? parseInt(activeRet.dataset.ret, 10) : 0;
-    if (retDays === -1) retDays = Math.max(1, parseInt($('customRetDaysInput').value || '180', 10));
+    let retDays = activeRet ? safeFiniteNum(activeRet.dataset.ret, 0) : 0;
+    if (retDays === -1) retDays = Math.max(1, Math.round(safeFiniteNum($('customRetDaysInput').value, 180)));
 
     const enableAl = $('chkEnableAlerts').checked;
     const payload = {
@@ -2763,26 +3049,34 @@
       netUnit,
       trayBadgeMode: trayMode,
       dynamicTrayTempIcon: trayMode !== 'logo',
-      miniHudOpacity: parseInt($('inpHudOpacity').value || '92', 10) / 100.0,
+      miniHudOpacity: safeFiniteNum($('inpHudOpacity').value, 90) / 100.0,
       enableAlerts: enableAl,
-      enableDndOverlayAlert: enableAl ? true : state.settings.enableDndOverlayAlert,
-      cpuAlertTempC: parseFloat($('inpCpuAlert').value || '92'),
-      gpuAlertTempC: parseFloat($('inpGpuAlert').value || '85'),
+      enableDndOverlayAlert: state.settings.enableDndOverlayAlert,
+      cpuAlertTempC: safeFiniteNum($('inpCpuAlert').value, state.settings.cpuAlertTempC ?? 92),
+      gpuAlertTempC: safeFiniteNum($('inpGpuAlert').value, state.settings.gpuAlertTempC ?? 85),
       autoCoolDownPlanOnCriticalTemp: $('chkAutoCoolDown').checked,
-      autoCoolDownTriggerC: parseFloat($('inpAutoCoolTrigger').value || '97'),
+      autoCoolDownTriggerC: safeFiniteNum($('inpAutoCoolTrigger').value, state.settings.autoCoolDownTriggerC ?? 97),
       autoBalancedOnBattery: $('chkAutoBatBalanced').checked,
       minimizeToTrayOnClose: $('chkMinToTray').checked,
       startWithWindows: $('chkStartWithWin').checked,
       checkForUpdatesOnStartup: !!($('chkCheckUpdatesOnStartup')?.checked)
     };
 
+    _settingsSaveInFlight++;
+    try {
       const saved = await postJson('/api/settings', payload);
-    if (saved) {
-      state.settings = saved;
-      applyTheme(saved.theme);
-      flashMsg('settingsSaveMsg', '✓ Settings applied & saved');
-      renderSidebarAndHeader(state.diagnostics?.databaseSizeMb || 0);
-      if (state.current) renderOverviewCards();
+      if (saved) {
+        state.settings = saved;
+        applyTheme(saved.theme);
+        syncTempUnitLabels();
+        flashMsg('settingsSaveMsg', '✓ Settings applied & saved');
+        renderSidebarAndHeader(state.diagnostics?.databaseSizeMb || 0);
+        if (state.current) renderOverviewCards();
+      } else {
+        flashMsg('settingsSaveMsg', '✕ Failed to save settings');
+      }
+    } finally {
+      _settingsSaveInFlight--;
     }
   }
 
@@ -2792,17 +3086,24 @@
   function scheduleOverlayLiveSave() {
     renderOverlayInPagePreview();
     syncOverlayTopButtons();
+    if (!state._loadedInitialSettings) return;
     if (_overlaySaveTimer) clearTimeout(_overlaySaveTimer);
     _overlaySaveTimer = setTimeout(async () => {
+      _overlaySaveTimer = null;
       if (!state.settings) return;
-      const saved = await postJson('/api/settings', state.settings);
-      if (saved) {
-        state.settings = saved;
-        $('inpHudOpacity').value = Math.round((saved.miniHudOpacity || 0.90) * 100);
-        $('hudOpacityVal').textContent = `${Math.round((saved.miniHudOpacity || 0.90) * 100)}%`;
-        flashMsg('overlayLiveSaveToast', '✓ Synced to Live Overlay');
+      _settingsSaveInFlight++;
+      try {
+        const saved = await postJson('/api/settings', state.settings);
+        if (saved) {
+          state.settings = saved;
+          $('inpHudOpacity').value = Math.round((saved.miniHudOpacity || 0.90) * 100);
+          $('hudOpacityVal').textContent = `${Math.round((saved.miniHudOpacity || 0.90) * 100)}%`;
+          flashMsg('overlayLiveSaveToast', '✓ Synced to Live Overlay');
+        }
+      } finally {
+        _settingsSaveInFlight--;
       }
-    }, 90);
+    }, 300);
   }
 
   function syncOverlayTopButtons() {
@@ -2813,6 +3114,9 @@
     const ghostBtn = $('btnStudioUnlockGhost');
     if (ghostBtn) {
       ghostBtn.classList.toggle('hidden', !state.settings?.hudClickThrough);
+    }
+    if ($('chkHudClickThrough')) {
+      $('chkHudClickThrough').checked = !!state.settings?.hudClickThrough;
     }
   }
 
@@ -3018,6 +3322,15 @@
     else if (st === 'oled_stealth') { bg = `rgba(0, 0, 0, ${op})`; border = '1px solid rgba(148,163,184,0.4)'; c1 = '#a855f7'; c2 = '#22d3ee'; }
     else if (st === 'esports_minimal') { bg = `rgba(6, 10, 18, ${op * 0.35})`; border = '1px solid rgba(255,255,255,0.16)'; }
     else if (st === 'crimson_tactical') { bg = `rgba(22, 10, 15, ${op})`; border = '1.4px solid rgba(244,63,94,0.75)'; c1 = '#fb7185'; c2 = '#fbbf24'; }
+    else if (st === 'match_app') {
+      const cs = getComputedStyle(document.documentElement);
+      const acc = cs.getPropertyValue('--accent').trim() || '#38bdf8';
+      const acc2 = cs.getPropertyValue('--accent-2').trim() || '#10b981';
+      bg = cs.getPropertyValue('--bg-card').trim() || bg;
+      border = `1.2px solid ${acc}`;
+      c1 = acc;
+      c2 = acc2;
+    }
 
     const rad = s.hudCornerRadius ?? 14;
     const previewScale = Math.min(1.12, Math.max(0.75, (s.hudScale || 1.0) * 0.88));
@@ -3102,13 +3415,14 @@
 
   // ---------- History & Clean Physical-Scale Charting ----------
   async function fetchHistoryAndRender() {
+    const seq = ++_histSeq;
     let fromTs = 0, toTs = Date.now();
     if (state.selectedPresetMs > 0) fromTs = toTs - state.selectedPresetMs;
     else if (state.selectedPresetMs === 0) fromTs = 0;
     else { fromTs = state.customFromTs; toTs = state.customToTs; }
 
     const res = await getJson(`/api/history?from=${fromTs}&to=${toTs}&maxPoints=900`);
-    if (!res) return;
+    if (!res || seq !== _histSeq) return;
 
     state.historyPoints = res.points || [];
     state.historyEvents = res.events || [];
@@ -3124,12 +3438,22 @@
   }
 
   function updateWindowSummaryStrip(pts) {
-    if (!pts || pts.length === 0) return;
-    let cSum = 0, cMax = -Infinity, gSum = 0, gMax = -Infinity, clkSum = 0, over85 = 0;
+    if (!pts || pts.length === 0) {
+      if ($('gsCpuAvgMax')) $('gsCpuAvgMax').textContent = '--';
+      if ($('gsCpuP95')) $('gsCpuP95').textContent = '--';
+      if ($('gsGpuAvgMax')) $('gsGpuAvgMax').textContent = '--';
+      if ($('gsAvgClock')) $('gsAvgClock').textContent = '--';
+      if ($('gsOver85')) $('gsOver85').textContent = '0.0%';
+      if ($('gsSampleCount')) $('gsSampleCount').textContent = '0';
+      return;
+    }
+    let cSum = 0, cMax = -Infinity, gSum = 0, gCount = 0, gMax = -Infinity, clkSum = 0, over85 = 0;
     const cpuTemps = [];
     for (const p of pts) {
       cSum += p.cpuTempC; if (p.cpuTempC > cMax) cMax = p.cpuTempC; cpuTemps.push(p.cpuTempC);
-      gSum += p.gpuTempC; if (p.gpuTempC > gMax) gMax = p.gpuTempC;
+      if (p.gpuTempC > 1) {
+        gSum += p.gpuTempC; gCount++; if (p.gpuTempC > gMax) gMax = p.gpuTempC;
+      }
       clkSum += p.cpuClockMhz;
       if (p.cpuTempC >= 85) over85++;
     }
@@ -3138,7 +3462,7 @@
 
     $('gsCpuAvgMax').textContent = `${toDispTemp(cSum / pts.length).toFixed(1)} / ${toDispTemp(cMax).toFixed(1)} ${tempSym()}`;
     $('gsCpuP95').textContent = `${toDispTemp(p95).toFixed(1)} ${tempSym()}`;
-    $('gsGpuAvgMax').textContent = `${toDispTemp(gSum / pts.length).toFixed(1)} / ${toDispTemp(gMax).toFixed(1)} ${tempSym()}`;
+    $('gsGpuAvgMax').textContent = gCount > 0 ? `${toDispTemp(gSum / gCount).toFixed(1)} / ${toDispTemp(gMax).toFixed(1)} ${tempSym()}` : '-- / --';
     $('gsAvgClock').textContent = `${(clkSum / pts.length / 1000).toFixed(2)} GHz`;
     $('gsOver85').textContent = `${((over85 * 100) / pts.length).toFixed(1)}%`;
     $('gsSampleCount').textContent = pts.length.toLocaleString();
@@ -3155,17 +3479,30 @@
       return { min: 0, max: 100, decimals: 0, suffix: '%' };
     }
     if (unitKey === 'GHz') {
-      return { min: 1.0, max: 5.0, decimals: 1, suffix: ' GHz' };
+      let mn = 1.0, mx = 5.0;
+      for (const s of seriesArr) {
+        for (const p of points) {
+          const v = s.get(p);
+          if (v == null || !Number.isFinite(v)) continue;
+          if (v > mx) mx = v;
+          if (v > 0 && v < mn) mn = v;
+        }
+      }
+      return { min: Math.max(0, Math.floor(mn * 2) / 2), max: Math.max(5.0, Math.ceil(mx * 2) / 2), decimals: 1, suffix: ' GHz' };
     }
     if (unitKey === 'RPM') {
-      return { min: 0, max: 6000, decimals: 0, suffix: ' RPM' };
+      let mx = 6000;
+      for (const s of seriesArr) {
+        for (const p of points) { const v = s.get(p); if (v != null && Number.isFinite(v) && v > mx) mx = v; }
+      }
+      return { min: 0, max: Math.ceil(mx / 1000) * 1000, decimals: 0, suffix: ' RPM' };
     }
     if (unitKey === 'W') {
       let mx = 60;
       for (const s of seriesArr) {
-        for (const p of points) { const v = s.get(p); if (v > mx) mx = v; }
+        for (const p of points) { const v = s.get(p); if (v != null && Number.isFinite(v) && v > mx) mx = v; }
       }
-      const niceMax = mx <= 80 ? 80 : mx <= 120 ? 120 : 160;
+      const niceMax = mx <= 80 ? 80 : mx <= 120 ? 120 : mx <= 160 ? 160 : Math.ceil(mx / 40) * 40;
       return { min: 0, max: niceMax, decimals: 0, suffix: ' W' };
     }
     return { min: 0, max: 100, decimals: 0, suffix: '' };
@@ -3185,10 +3522,10 @@
       series.push({ key: 'cpuTempC', label: 'CPU Temp', unit: sym, unitKey: 'C', color: '#38bdf8', axis: 'left', fill: true, get: p => toDispTemp(p.cpuTempC) });
     }
     if (checkedTemps.includes('gpuTempC')) {
-      series.push({ key: 'gpuTempC', label: 'GPU Temp', unit: sym, unitKey: 'C', color: '#10b981', axis: 'left', fill: true, get: p => toDispTemp(p.gpuTempC) });
+      series.push({ key: 'gpuTempC', label: 'GPU Temp', unit: sym, unitKey: 'C', color: '#10b981', axis: 'left', fill: true, get: p => p.gpuTempC > 1 ? toDispTemp(p.gpuTempC) : null });
     }
-    if (checkedTemps.includes('ssdTempC')) {
-      series.push({ key: 'ssdTempC', label: 'SSD Temp', unit: sym, unitKey: 'C', color: '#fb7185', axis: 'left', fill: false, get: p => toDispTemp(p.ssdTempC || 35) });
+    if (checkedTemps.includes('ssdTempC') && pts.some(p => p.ssdTempC > 1)) {
+      series.push({ key: 'ssdTempC', label: 'SSD Temp', unit: sym, unitKey: 'C', color: '#fb7185', axis: 'left', fill: false, get: p => p.ssdTempC > 1 ? toDispTemp(p.ssdTempC) : null });
     }
 
     if (state.ovRightMetric === 'load') {
@@ -3233,16 +3570,23 @@
           color: m.color,
           axis: m.axis,
           fill: idx < 2 && isTemp,
-          get: p => isTemp ? toDispTemp(m.get(p)) : m.get(p)
+          get: p => {
+            const raw = m.get(p);
+            if (raw == null || !Number.isFinite(raw)) return null;
+            return isTemp ? toDispTemp(raw) : raw;
+          }
         };
       });
       drawMultiSeriesChart('historyCombinedCanvas', pts, series, evs, state.sharedHoverTs);
     } else if (state.graphMode === 'stacked') {
-      drawMultiSeriesChart('stackTempCanvas', pts, [
+      const tempStackSeries = [
         { key: 'cpuTempC', label: 'CPU Temp', unit: sym, unitKey: 'C', color: '#38bdf8', axis: 'left', fill: true, get: p => toDispTemp(p.cpuTempC) },
-        { key: 'gpuTempC', label: 'GPU Temp', unit: sym, unitKey: 'C', color: '#10b981', axis: 'left', fill: true, get: p => toDispTemp(p.gpuTempC) },
-        { key: 'ssdTempC', label: 'SSD Temp', unit: sym, unitKey: 'C', color: '#fb7185', axis: 'left', fill: false, get: p => p.ssdTempC > 0 ? toDispTemp(p.ssdTempC) : toDispTemp(20) }
-      ], evs, state.sharedHoverTs);
+        { key: 'gpuTempC', label: 'GPU Temp', unit: sym, unitKey: 'C', color: '#10b981', axis: 'left', fill: true, get: p => p.gpuTempC > 1 ? toDispTemp(p.gpuTempC) : null }
+      ];
+      if (pts.some(p => p.ssdTempC > 1)) {
+        tempStackSeries.push({ key: 'ssdTempC', label: 'SSD Temp', unit: sym, unitKey: 'C', color: '#fb7185', axis: 'left', fill: false, get: p => p.ssdTempC > 1 ? toDispTemp(p.ssdTempC) : null });
+      }
+      drawMultiSeriesChart('stackTempCanvas', pts, tempStackSeries, evs, state.sharedHoverTs);
 
       drawMultiSeriesChart('stackPowerCanvas', pts, [
         { key: 'cpuPwr', label: 'CPU Power', unit: 'W',   unitKey: 'W',   color: '#f59e0b', axis: 'left',  fill: true,  get: p => p.cpuPowerW },
@@ -3257,8 +3601,8 @@
         { key: 'diskLd', label: 'Disk %',   unit: '%', unitKey: '%', color: '#60a5fa', axis: 'left', fill: false, get: p => p.diskActivePct || 0 }
       ], evs, state.sharedHoverTs);
     } else if (state.graphMode === 'scatter') {
-      $('analyticsChartTitle').textContent = 'Thermal Resistance Curve (Power Watts vs. Temperature °C)';
-      $('analyticsChartSub').textContent = 'Plots every sample as Watts (0–80 W) vs. °C (20–100°C) with linear thermal slope (°C/W)';
+      $('analyticsChartTitle').textContent = `Thermal Resistance Curve (Power Watts vs. Temperature ${sym})`;
+      $('analyticsChartSub').textContent = `Plots every sample as Watts vs. ${sym} (${toDispTemp(20).toFixed(0)}–${toDispTemp(100).toFixed(0)}${sym}) with linear thermal slope (${sym}/W)`;
       drawScatterEfficiencyChart('analyticsCanvas', pts);
     } else if (state.graphMode === 'histogram') {
       $('analyticsChartTitle').textContent = 'Temperature Distribution Histogram (% of Time Spent per Thermal Band)';
@@ -3388,30 +3732,51 @@
 
     for (const s of seriesList) {
       const yFn = s.axis === 'left' ? yLeft : yRight;
-      if (s.fill && points.length > 1) {
+      const segments = [];
+      let seg = [];
+      for (const p of points) {
+        const v = s.get(p);
+        if (v == null || !Number.isFinite(v)) {
+          if (seg.length > 0) { segments.push(seg); seg = []; }
+        } else {
+          seg.push({ x: xOf(p.ts), y: yFn(v) });
+        }
+      }
+      if (seg.length > 0) segments.push(seg);
+
+      if (s.fill) {
         const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + ph);
         grad.addColorStop(0, hexAlpha(s.color, 0.22));
         grad.addColorStop(1, hexAlpha(s.color, 0.0));
-        ctx.beginPath();
-        ctx.moveTo(xOf(points[0].ts), pad.top + ph);
-        for (const p of points) ctx.lineTo(xOf(p.ts), yFn(s.get(p)));
-        ctx.lineTo(xOf(points[points.length - 1].ts), pad.top + ph);
-        ctx.closePath();
         ctx.fillStyle = grad;
-        ctx.fill();
+        for (const sg of segments) {
+          if (sg.length < 2) continue;
+          ctx.beginPath();
+          ctx.moveTo(sg[0].x, pad.top + ph);
+          for (const pt of sg) ctx.lineTo(pt.x, pt.y);
+          ctx.lineTo(sg[sg.length - 1].x, pad.top + ph);
+          ctx.closePath();
+          ctx.fill();
+        }
       }
 
-      ctx.beginPath();
-      for (let i = 0; i < points.length; i++) {
-        const x = xOf(points[i].ts);
-        const y = yFn(s.get(points[i]));
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
       ctx.strokeStyle = s.color;
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
-      ctx.stroke();
+      for (const sg of segments) {
+        if (sg.length === 0) continue;
+        if (sg.length === 1) {
+          ctx.fillStyle = s.color;
+          ctx.beginPath();
+          ctx.arc(sg[0].x, sg[0].y, 2, 0, Math.PI * 2);
+          ctx.fill();
+          continue;
+        }
+        ctx.beginPath();
+        ctx.moveTo(sg[0].x, sg[0].y);
+        for (let i = 1; i < sg.length; i++) ctx.lineTo(sg[i].x, sg[i].y);
+        ctx.stroke();
+      }
     }
 
     if (state.dragZoom.active && state.dragZoom.canvasId === canvasId) {
@@ -3435,8 +3800,10 @@
         ctx.stroke();
 
         for (const s of seriesList) {
+          const val = s.get(nearest);
+          if (val == null || !Number.isFinite(val)) continue;
           const yFn = s.axis === 'left' ? yLeft : yRight;
-          const hy = yFn(s.get(nearest));
+          const hy = yFn(val);
           ctx.fillStyle = s.color;
           ctx.beginPath();
           ctx.arc(hx, hy, 4, 0, Math.PI * 2);
@@ -3458,18 +3825,25 @@
     const ph = h - pad.top - pad.bottom;
     if (!pts || pts.length < 2) { ctx.restore(); return; }
 
-    const maxW = 80, minC = 20, maxC = 100;
+    const isLight = document.documentElement.getAttribute('data-theme') === 'daylight';
+    const labelCol = isLight ? '#475569' : '#94a3b8';
+    const gridCol = isLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(148,163,184,0.12)';
+    const isF = state.settings?.tempUnit === 'F';
+    const sym = tempSym();
+    const observedMaxW = pts.reduce((mx, p) => Math.max(mx, p.cpuPowerW || 0, p.gpuPowerW || 0), 60);
+    const maxW = Math.max(80, Math.ceil(observedMaxW / 20) * 20);
+    const minC = 20, maxC = 100;
     const xOf = watt => pad.left + (Math.min(maxW, Math.max(0, watt)) / maxW) * pw;
     const yOf = temp => pad.top + ph - ((Math.min(maxC, Math.max(minC, temp)) - minC) / (maxC - minC)) * ph;
 
-    ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+    ctx.strokeStyle = gridCol;
     ctx.font = '11px "Segoe UI", sans-serif';
     for (let i = 0; i <= 4; i++) {
       const y = pad.top + (ph / 4) * i;
       const cVal = maxC - ((maxC - minC) / 4) * i;
       ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(pad.left + pw, y); ctx.stroke();
-      ctx.fillStyle = '#94a3b8'; ctx.textAlign = 'right';
-      ctx.fillText(`${cVal.toFixed(0)}°C`, pad.left - 8, y + 4);
+      ctx.fillStyle = labelCol; ctx.textAlign = 'right';
+      ctx.fillText(`${toDispTemp(cVal).toFixed(0)}${sym}`, pad.left - 8, y + 4);
 
       const x = pad.left + (pw / 4) * i;
       const wVal = (maxW / 4) * i;
@@ -3497,21 +3871,24 @@
       return { m, b: (sy - m * sx) / n };
     };
 
+    const slopeScale = isF ? 9 / 5 : 1;
     const cpuReg = linReg(pts.map(p => p.cpuPowerW), pts.map(p => p.cpuTempC));
     if (cpuReg) {
+      const dispM = cpuReg.m * slopeScale;
       ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(xOf(5), yOf(cpuReg.m * 5 + cpuReg.b)); ctx.lineTo(xOf(maxW), yOf(cpuReg.m * maxW + cpuReg.b)); ctx.stroke();
-      ctx.fillStyle = '#38bdf8'; ctx.textAlign = 'left';
-      ctx.fillText(`● CPU Slope: +${cpuReg.m.toFixed(2)} °C/W`, pad.left + 12, pad.top + 16);
+      ctx.fillStyle = isLight ? '#0284c7' : '#38bdf8'; ctx.textAlign = 'left';
+      ctx.fillText(`● CPU Slope: ${dispM >= 0 ? '+' : ''}${dispM.toFixed(2)} ${sym}/W`, pad.left + 12, pad.top + 16);
     }
 
-    const gpuPts = pts.filter(p => p.gpuPowerW > 3);
+    const gpuPts = pts.filter(p => p.gpuPowerW > 3 && p.gpuTempC > 10);
     const gpuReg = linReg(gpuPts.map(p => p.gpuPowerW), gpuPts.map(p => p.gpuTempC));
     if (gpuReg) {
+      const dispM = gpuReg.m * slopeScale;
       ctx.strokeStyle = '#10b981'; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.moveTo(xOf(5), yOf(gpuReg.m * 5 + gpuReg.b)); ctx.lineTo(xOf(maxW), yOf(gpuReg.m * maxW + gpuReg.b)); ctx.stroke();
-      ctx.fillStyle = '#10b981'; ctx.textAlign = 'left';
-      ctx.fillText(`● GPU Slope: +${gpuReg.m.toFixed(2)} °C/W`, pad.left + 12, pad.top + 34);
+      ctx.fillStyle = isLight ? '#047857' : '#10b981'; ctx.textAlign = 'left';
+      ctx.fillText(`● GPU Slope: ${dispM >= 0 ? '+' : ''}${dispM.toFixed(2)} ${sym}/W`, pad.left + 12, pad.top + 34);
     }
     ctx.restore();
   }
@@ -3524,23 +3901,29 @@
     const pw = w - pad.left - pad.right, ph = h - pad.top - pad.bottom;
     if (!pts || pts.length === 0) { ctx.restore(); return; }
 
+    const isLight = document.documentElement.getAttribute('data-theme') === 'daylight';
+    const labelCol = isLight ? '#475569' : '#94a3b8';
+    const gridCol = isLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(148,163,184,0.12)';
+    const sym = tempSym();
+    const isF = state.settings?.tempUnit === 'F';
     const bands = [
-      { label: '<55°C', min: 0, max: 55 },
-      { label: '55–65°C', min: 55, max: 65 },
-      { label: '65–75°C', min: 65, max: 75 },
-      { label: '75–85°C', min: 75, max: 85 },
-      { label: '85–92°C', min: 85, max: 92 },
-      { label: '92°C+', min: 92, max: 200 }
+      { label: isF ? `<${toDispTemp(55).toFixed(0)}${sym}` : '<55°C', min: 0, max: 55 },
+      { label: isF ? `${toDispTemp(55).toFixed(0)}–${toDispTemp(65).toFixed(0)}${sym}` : '55–65°C', min: 55, max: 65 },
+      { label: isF ? `${toDispTemp(65).toFixed(0)}–${toDispTemp(75).toFixed(0)}${sym}` : '65–75°C', min: 65, max: 75 },
+      { label: isF ? `${toDispTemp(75).toFixed(0)}–${toDispTemp(85).toFixed(0)}${sym}` : '75–85°C', min: 75, max: 85 },
+      { label: isF ? `${toDispTemp(85).toFixed(0)}–${toDispTemp(92).toFixed(0)}${sym}` : '85–92°C', min: 85, max: 92 },
+      { label: isF ? `${toDispTemp(92).toFixed(0)}${sym}+` : '92°C+', min: 92, max: 200 }
     ];
     const cpuCounts = bands.map(b => pts.filter(p => p.cpuTempC >= b.min && p.cpuTempC < b.max).length * 100 / pts.length);
-    const gpuCounts = bands.map(b => pts.filter(p => p.gpuTempC >= b.min && p.gpuTempC < b.max).length * 100 / pts.length);
+    const validGpuPts = pts.filter(p => p.gpuTempC > 1);
+    const gpuCounts = bands.map(b => validGpuPts.length > 0 ? validGpuPts.filter(p => p.gpuTempC >= b.min && p.gpuTempC < b.max).length * 100 / validGpuPts.length : 0);
 
     ctx.font = '11px "Segoe UI", sans-serif';
-    ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+    ctx.strokeStyle = gridCol;
     for (let i = 0; i <= 4; i++) {
       const y = pad.top + (ph / 4) * i;
       ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(pad.left + pw, y); ctx.stroke();
-      ctx.fillStyle = '#94a3b8'; ctx.textAlign = 'right';
+      ctx.fillStyle = labelCol; ctx.textAlign = 'right';
       ctx.fillText(`${(100 - i * 25)}%`, pad.left - 8, y + 4);
     }
 
@@ -3549,11 +3932,13 @@
       const cx = pad.left + groupW * (idx + 0.5);
       const ch = (cpuCounts[idx] / 100) * ph, gh = (gpuCounts[idx] / 100) * ph;
       ctx.fillStyle = '#38bdf8'; ctx.fillRect(cx - barW - 3, pad.top + ph - ch, barW, ch);
-      ctx.fillStyle = '#10b981'; ctx.fillRect(cx + 3, pad.top + ph - gh, barW, gh);
-      ctx.fillStyle = '#94a3b8'; ctx.textAlign = 'center';
+      if (validGpuPts.length > 0) {
+        ctx.fillStyle = '#10b981'; ctx.fillRect(cx + 3, pad.top + ph - gh, barW, gh);
+      }
+      ctx.fillStyle = labelCol; ctx.textAlign = 'center';
       ctx.fillText(b.label, cx, pad.top + ph + 20);
       if (cpuCounts[idx] >= 1) ctx.fillText(`${cpuCounts[idx].toFixed(0)}%`, cx - barW / 2 - 3, pad.top + ph - ch - 5);
-      if (gpuCounts[idx] >= 1) ctx.fillText(`${gpuCounts[idx].toFixed(0)}%`, cx + barW / 2 + 3, pad.top + ph - gh - 5);
+      if (validGpuPts.length > 0 && gpuCounts[idx] >= 1) ctx.fillText(`${gpuCounts[idx].toFixed(0)}%`, cx + barW / 2 + 3, pad.top + ph - gh - 5);
     });
     ctx.restore();
   }
@@ -3602,10 +3987,16 @@
       let html = `<div style="font-weight:700;margin-bottom:4px">${fmtDateTime(nearest.ts)}</div>`;
       for (const s of geom.seriesList) {
         const val = s.get(nearest);
+        if (val == null || !Number.isFinite(val)) {
+          const naTxt = s.key === 'gpuTempC' ? (nearest.gpuPState === 'D3 Sleep' ? 'D3 Sleep' : 'N/A') : 'N/A';
+          html += `<div style="display:flex;justify-content:space-between;gap:14px"><span style="color:${s.color}">● ${esc(s.label)}</span><strong>${naTxt}</strong></div>`;
+          continue;
+        }
         const fVal = s.unit === 'GHz' ? Number(val).toFixed(2) : s.unit === 'RPM' ? Number(val).toFixed(0) : Number(val).toFixed(1);
         html += `<div style="display:flex;justify-content:space-between;gap:14px"><span style="color:${s.color}">● ${esc(s.label)}</span><strong>${fVal} ${s.unit}</strong></div>`;
       }
-      html += `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border);color:var(--text-muted);font-size:11px">Plan: <b>${esc(nearest.windowsPowerPlan)}</b> • MSI: <b>${esc(nearest.msiPowerPlan)}</b><br/>Process: ${esc(nearest.topProcess || 'Idle')}</div>`;
+      const msiPart = state.identity?.isMsiHardware && nearest.msiPowerPlan ? ` • MSI: <b>${esc(nearest.msiPowerPlan)}</b>` : '';
+      html += `<div style="margin-top:5px;padding-top:4px;border-top:1px solid var(--border);color:var(--text-muted);font-size:11px">Plan: <b>${esc(nearest.windowsPowerPlan)}</b>${msiPart}<br/>Process: ${esc(nearest.topProcess || 'Idle')}</div>`;
 
       tip.innerHTML = html;
       tip.classList.remove('hidden');
@@ -3682,7 +4073,7 @@
            <div class="kv-line"><span>Graphics Processor</span><strong>${esc(id.gpuName)}</strong></div>
            <div class="kv-line"><span>Max Rated TGP / VRAM</span><strong>${id.gpuMaxPowerW > 0 ? `${id.gpuMaxPowerW.toFixed(0)} W TGP • ` : ''}${id.gpuVramTotalMb > 0 ? `${id.gpuVramTotalMb.toFixed(0)} MB VRAM` : 'Dedicated Adapter'}</strong></div>
            <div class="kv-line"><span>Max Boost / Memory</span><strong>${id.gpuMaxClockMhz > 0 ? `${id.gpuMaxClockMhz.toFixed(0)} MHz Core • ` : ''}${id.gpuMaxMemClockMhz > 0 ? `${id.gpuMaxMemClockMhz.toFixed(0)} MHz Mem` : 'WDDM Managed'}</strong></div>
-           <div class="kv-line"><span>Thermal Limits &amp; Driver</span><strong>${id.hasGpuTempSensor ? `${id.gpuThermalLimitC.toFixed(0)}°C Target / ${id.gpuSlowdownTempC.toFixed(0)}°C Slowdown • ` : ''}Driver ${esc(id.gpuDriverVersion || 'N/A')}</strong></div>
+           <div class="kv-line"><span>Thermal Limits &amp; Driver</span><strong>${id.hasGpuTempSensor ? `${toDispTemp(id.gpuThermalLimitC).toFixed(0)}${tempSym()} Target / ${toDispTemp(id.gpuSlowdownTempC).toFixed(0)}${tempSym()} Slowdown • ` : ''}Driver ${esc(id.gpuDriverVersion || 'N/A')}</strong></div>
          </div>`
       : (!id.hasIntegratedGpu
         ? `<div class="spec-pod">
@@ -3730,7 +4121,7 @@
         <div class="kv-line"><span>Processor Model</span><strong>${esc(id.cpuName)}</strong></div>
         <div class="kv-line"><span>Core Topology</span><strong>${id.physicalCores} Physical Cores / ${id.logicalCores} Threads</strong></div>
         <div class="kv-line"><span>Base / Max Turbo</span><strong>${(id.cpuBaseMhz / 1000).toFixed(2)} GHz Base • ${(id.cpuMaxBoostMhz / 1000).toFixed(2)} GHz Max</strong></div>
-        <div class="kv-line"><span>Power &amp; Cache</span><strong>${id.cpuTdpWatts.toFixed(0)}W PL1 / ${id.cpuPl2Watts.toFixed(0)}W PL2 • ${id.cpuL2CacheMb.toFixed(0)}MB L2 / ${id.cpuL3CacheMb.toFixed(0)}MB L3 • TjMax ${id.cpuTjMaxC.toFixed(0)}°C</strong></div>
+        <div class="kv-line"><span>Power &amp; Cache</span><strong>${id.cpuTdpWatts.toFixed(0)}W PL1 / ${id.cpuPl2Watts.toFixed(0)}W PL2 • ${id.cpuL2CacheMb.toFixed(0)}MB L2 / ${id.cpuL3CacheMb.toFixed(0)}MB L3 • TjMax ${toDispTemp(id.cpuTjMaxC).toFixed(0)}${tempSym()}</strong></div>
       </div>
 
       ${dgpuPod}

@@ -89,4 +89,64 @@ public sealed class UpdateCheckerTests
         Assert.False(res.UpdateAvailable);
         Assert.Contains("offline", res.Message, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Theory]
+    [InlineData("../..", false)]
+    [InlineData("owner/..", false)]
+    [InlineData("owner/repo..name", false)]
+    [InlineData("valid-owner/valid_repo.net", true)]
+    public void RejectsPathTraversalRepoSlugs(string slug, bool expected)
+    {
+        Assert.Equal(expected, UpdateChecker.IsRepoSlugConfigured(slug));
+    }
+
+    [Theory]
+    [InlineData("https://github.com/example/crossspace/releases/tag/v1.2.0", "example/crossspace", true)]
+    [InlineData("https://github.com/other/repo/releases/tag/v1.2.0", "example/crossspace", false)]
+    [InlineData("https://github.com/example/crossspace/releases/download/v1.2.0/app.exe", "example/crossspace", false)]
+    [InlineData("https://user@github.com/example/crossspace/releases/tag/v1.2.0", "example/crossspace", false)]
+    [InlineData("https://github.com:8443/example/crossspace/releases/tag/v1.2.0", "example/crossspace", false)]
+    public void RestrictsReleaseUrlsToExpectedRepoAndBlocksDownloads(string url, string slug, bool expected)
+    {
+        Assert.Equal(expected, UpdateChecker.IsAllowedReleaseUrl(url, slug));
+    }
+
+    [Fact]
+    public async Task NormalizesTwoPartAndPrereleaseVersionsProperly()
+    {
+        using var sameHandler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "{\"tag_name\":\"v1.0.0\",\"html_url\":\"https://github.com/example/crossspace/releases/tag/v1.0.0\",\"draft\":false,\"prerelease\":false}",
+                Encoding.UTF8,
+                "application/json")
+        });
+        using var client = new HttpClient(sameHandler);
+
+        var twoPart = await UpdateChecker.CheckLatestAsync("1.0", "example/crossspace", client);
+        Assert.False(twoPart.UpdateAvailable);
+
+        var preToStable = await UpdateChecker.CheckLatestAsync("1.0.0-beta.1", "example/crossspace", client);
+        Assert.True(preToStable.UpdateAvailable);
+    }
+
+    [Fact]
+    public async Task HandlesNonObjectJsonInvalidUaAndCancellationSafely()
+    {
+        using var arrayHandler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("[]", Encoding.UTF8, "application/json")
+        });
+        using var client1 = new HttpClient(arrayHandler);
+        var res = await UpdateChecker.CheckLatestAsync("1.0 (dev)", "example/crossspace", client1);
+        Assert.True(res.Checked);
+        Assert.False(res.UpdateAvailable);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var cancelHandler = new StubHttpHandler(_ => throw new TaskCanceledException("cancelled"));
+        using var client2 = new HttpClient(cancelHandler);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            UpdateChecker.CheckLatestAsync("1.0.0", "example/crossspace", client2, cts.Token));
+    }
 }

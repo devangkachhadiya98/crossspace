@@ -20,6 +20,8 @@ public sealed class TrayApplicationContext : IDisposable
     private readonly BenchmarkRunner _benchmark;
     private readonly LocalApiServer _apiRouter;
     private readonly NotifyIcon _trayIcon;
+    private readonly ContextMenuStrip _trayMenu;
+    private readonly Font _openItemFont;
     private readonly Icon _staticAppIcon;
     private Icon? _dynamicTempIcon;
     private int _lastRenderedTrayTemp = -999;
@@ -28,6 +30,8 @@ public sealed class TrayApplicationContext : IDisposable
     private readonly ToolStripMenuItem _hudMenuItem;
 
     private readonly object _bufferLock = new();
+    private readonly object _timerLock = new();
+    private int _currentSamplingIntervalMs;
     private readonly List<TelemetrySample> _liveBuffer = new(200);
     private long _sessionSamplesRecorded;
 
@@ -78,13 +82,8 @@ public sealed class TrayApplicationContext : IDisposable
         _db = new TelemetryDatabase(_paths.DataDir);
         _collector = new HardwareCollector
         {
-            SettingsAccessor = () => _settings.Current,
-            SettingsMutator = mut =>
-            {
-                var c = _settings.Current;
-                mut(c);
-                _ = _settings.Update(c);
-            }
+            SettingsAccessor = () => _settings.GetSnapshot(),
+            SettingsMutator = mut => _ = _settings.Update(mut)
         };
         _diagnostics = new DiagnosticsEngine(_db, () => _collector.Identity, () => _collector.LatestSample);
         _benchmark = new BenchmarkRunner(_collector, _db, _paths.LogsDir)
@@ -93,7 +92,7 @@ public sealed class TrayApplicationContext : IDisposable
             {
                 try
                 {
-                    _db.InsertSample(s, _settings.Current.RetentionDays, _collector.Identity.IsMsiHardware);
+                    _db.InsertSample(s, _settings.GetSnapshot().RetentionDays, _collector.Identity.IsMsiHardware);
                     Interlocked.Increment(ref _sessionSamplesRecorded);
                     lock (_bufferLock)
                     {
@@ -110,9 +109,7 @@ public sealed class TrayApplicationContext : IDisposable
                 try
                 {
                     var cur = _collector.LatestSample ?? _collector.Collect();
-                    var cfg = _settings.Current;
-                    cfg.FanMode = enable ? "cooler_boost" : "auto";
-                    var saved = _settings.Update(cfg);
+                    var saved = _settings.Update(cfg => cfg.FanMode = enable ? "cooler_boost" : "auto");
                     _collector.AcknowledgeLocalPowerOrFanChange(coolerBoost: enable);
                     _ = _collector.FanController.ApplyFromSettings(saved, cur.WindowsPowerPlan, cur.MsiPowerPlan, writeToEc: _collector.Identity.IsMsiHardware);
                 }
@@ -139,7 +136,7 @@ public sealed class TrayApplicationContext : IDisposable
             ShowDndThermalAlertOnUiThread);
 
         string icoPath = DashboardWindow.ResolveIconPath(appBaseDir);
-        _staticAppIcon = File.Exists(icoPath) ? new Icon(icoPath) : SystemIcons.Application;
+        _staticAppIcon = File.Exists(icoPath) ? new Icon(icoPath) : (Icon)SystemIcons.Application.Clone();
 
         var menu = new ContextMenuStrip
         {
@@ -148,9 +145,11 @@ public sealed class TrayApplicationContext : IDisposable
             BackColor = Color.FromArgb(13, 19, 34),
             ShowImageMargin = false
         };
+        _trayMenu = menu;
+        _openItemFont = new Font(menu.Font, FontStyle.Bold);
         var openItem = new ToolStripMenuItem("  Open CrossSpace", null, (_, _) => ShowDashboardOnUiThread())
         {
-            Font = new Font(menu.Font, FontStyle.Bold),
+            Font = _openItemFont,
             ForeColor = Color.FromArgb(56, 189, 248)
         };
 
@@ -158,9 +157,7 @@ public sealed class TrayApplicationContext : IDisposable
         var hudStudioItem = new ToolStripMenuItem("  Customize Overlay & Popups...", null, (_, _) => OpenDashboardToView("overlay"));
         var hudUnlockItem = new ToolStripMenuItem("  Unlock Overlay Click-Through", null, (_, _) =>
         {
-            var cfg = _settings.Current;
-            cfg.HudClickThrough = false;
-            _ = _settings.Update(cfg);
+            _ = _settings.Update(cfg => cfg.HudClickThrough = false);
         });
         _pauseMenuItem = new ToolStripMenuItem("  Pause Telemetry Logging", null, (_, _) => SetPaused(!_paused));
         var gpuStressItem = new ToolStripMenuItem("  Run 60s GPU Stress Test", null, (_, _) =>
@@ -175,22 +172,25 @@ public sealed class TrayApplicationContext : IDisposable
         });
         var exportItem = new ToolStripMenuItem("  Export Diagnostic Report", null, (_, _) =>
         {
-            _paths.EnsureDirectories();
-            string csv = _db.ExportCsv(0, 0, _paths.ExportsDir);
-            var diag = _diagnostics.BuildReport(_settings.Current.SamplingIntervalMs);
-            string html = TelemetryDatabase.ExportHtmlReport(csv, _collector.Identity, diag);
-            try
+            _ = Task.Run(() =>
             {
-                Process.Start("explorer.exe", $"/select,\"{html}\"");
-            }
-            catch { }
+                try
+                {
+                    _paths.EnsureDirectories();
+                    string csv = _db.ExportCsv(0, 0, _paths.ExportsDir);
+                    var diag = _diagnostics.BuildReport(_settings.GetSnapshot().SamplingIntervalMs);
+                    string html = TelemetryDatabase.ExportHtmlReport(csv, _collector.Identity, diag);
+                    using var _ = Process.Start("explorer.exe", $"/select,\"{html}\"");
+                }
+                catch { }
+            });
         });
         var folderItem = new ToolStripMenuItem("  Open Data Folder", null, (_, _) =>
         {
             _paths.EnsureDirectories();
             try
             {
-                Process.Start("explorer.exe", $"\"{_paths.RootDir}\"");
+                using var _ = Process.Start("explorer.exe", $"\"{_paths.RootDir}\"");
             }
             catch { }
         });
@@ -290,18 +290,44 @@ public sealed class TrayApplicationContext : IDisposable
             _collector.IsDashboardVisible = false;
         }
 
-        _sampleTimer = new System.Threading.Timer(_ => SampleTick(), null, _settings.Current.SamplingIntervalMs, _settings.Current.SamplingIntervalMs);
+        var initSettings = _settings.GetSnapshot();
+        _currentSamplingIntervalMs = initSettings.SamplingIntervalMs;
+        lock (_timerLock)
+        {
+            _sampleTimer = new System.Threading.Timer(_ => SampleTick(), null, _currentSamplingIntervalMs, _currentSamplingIntervalMs);
+        }
 
-        if (_settings.Current.CheckForUpdatesOnStartup && !_paths.IsPortableMode)
+        if (initSettings.CheckForUpdatesOnStartup && !_paths.IsPortableMode)
         {
             _ = Task.Run(async () =>
             {
                 var upd = await UpdateChecker.CheckLatestAsync(LocalApiServer.GetAppVersionString(), UpdateChecker.DefaultRepoSlug).ConfigureAwait(false);
                 if (upd.UpdateAvailable && !_disposed)
                 {
-                    _trayIcon.ShowBalloonTip(5000, "CrossSpace Update Available", upd.Message, ToolTipIcon.Info);
+                    RunOnUiThread(() =>
+                    {
+                        if (!_disposed)
+                        {
+                            _trayIcon.ShowBalloonTip(5000, "CrossSpace Update Available", upd.Message, ToolTipIcon.Info);
+                        }
+                    });
                 }
             });
+        }
+    }
+
+    private static void RunOnUiThread(Action action)
+    {
+        var app = System.Windows.Application.Current;
+        if (app == null)
+            return;
+        if (app.Dispatcher.CheckAccess())
+        {
+            action();
+        }
+        else
+        {
+            _ = app.Dispatcher.BeginInvoke(action);
         }
     }
 
@@ -319,7 +345,7 @@ public sealed class TrayApplicationContext : IDisposable
         _ = Task.Run(() =>
         {
             var cur = _collector.LatestSample ?? _collector.Collect();
-            var cfg = _settings.Current;
+            var cfg = _settings.GetSnapshot();
             string targetMode = (mode ?? "auto").ToLowerInvariant();
 
             if (!_collector.Identity.CanControlFans)
@@ -341,9 +367,11 @@ public sealed class TrayApplicationContext : IDisposable
                 _ = PowerPlanTracker.ApplyMsiScenarioBidirectional(mappedScenario, _collector.FanController);
                 _ = _collector.FanController.TryReadHardwareEcStatus(out _, out _, out _, out _, out byte ecShift);
                 var livePlans = PowerPlanTracker.ReadCurrent(ecShift, isMsiHardware: true);
-                cfg.MsiScenarioMode = livePlans.MsiScenarioId;
-                cfg.FanMode = "auto";
-                var savedRibbon = _settings.Update(cfg);
+                var savedRibbon = _settings.Update(s =>
+                {
+                    s.MsiScenarioMode = livePlans.MsiScenarioId;
+                    s.FanMode = "auto";
+                });
                 _collector.AcknowledgeLocalPowerOrFanChange(livePlans.MsiScenarioId, false, livePlans.WindowsPlan);
                 _collector.FanController.SyncPassiveFromExternalChange(
                     "auto",
@@ -356,36 +384,37 @@ public sealed class TrayApplicationContext : IDisposable
                 return;
             }
 
-            cfg.FanMode = targetMode;
-            var saved = _settings.Update(cfg);
+            var saved = _settings.Update(s => s.FanMode = targetMode);
             _collector.AcknowledgeLocalPowerOrFanChange(coolerBoost: targetMode == "cooler_boost");
             _ = _collector.FanController.ApplyFromSettings(saved, cur.WindowsPowerPlan, cur.MsiPowerPlan, writeToEc: _collector.Identity.IsMsiHardware);
             SampleTick();
         });
     }
 
-    private void StartSamplingTimer(int intervalMs)
-    {
-        _sampleTimer?.Dispose();
-        _sampleTimer = new System.Threading.Timer(_ => SampleTick(), null, intervalMs, intervalMs);
-    }
-
     private void OnSettingsChanged(AppSettings s)
     {
-        StartSamplingTimer(s.SamplingIntervalMs);
-        if (!s.DynamicTrayTempIcon)
+        lock (_timerLock)
         {
-            _lastRenderedTrayTemp = -999;
-            _trayIcon.Icon = _staticAppIcon;
+            if (_disposed)
+                return;
+            if (s.SamplingIntervalMs != _currentSamplingIntervalMs)
+            {
+                _currentSamplingIntervalMs = s.SamplingIntervalMs;
+                _sampleTimer?.Change(_currentSamplingIntervalMs, _currentSamplingIntervalMs);
+            }
         }
 
-        if (System.Windows.Application.Current != null)
+        RunOnUiThread(() =>
         {
-            _ = System.Windows.Application.Current.Dispatcher.BeginInvoke(() =>
+            if (_disposed)
+                return;
+            if (!s.DynamicTrayTempIcon || s.TrayBadgeMode == "logo")
             {
-                _miniHud?.ApplyConfiguration(s);
-            });
-        }
+                _lastRenderedTrayTemp = -999;
+                _trayIcon.Icon = _staticAppIcon;
+            }
+            _miniHud?.ApplyConfiguration(s);
+        });
     }
 
     private void SampleTick()
@@ -400,7 +429,7 @@ public sealed class TrayApplicationContext : IDisposable
         try
         {
             var s = _collector.Collect();
-            _db.InsertSample(s, _settings.Current.RetentionDays, _collector.Identity.IsMsiHardware);
+            _db.InsertSample(s, _settings.GetSnapshot().RetentionDays, _collector.Identity.IsMsiHardware);
             Interlocked.Increment(ref _sessionSamplesRecorded);
 
             lock (_bufferLock)
@@ -431,65 +460,65 @@ public sealed class TrayApplicationContext : IDisposable
 
     private void UpdateTrayAndHud(TelemetrySample s)
     {
-        try
+        RunOnUiThread(() =>
         {
-            _trayIcon.Text = FormatTrayTooltip(s);
-            string mode = _settings.Current.TrayBadgeMode ?? "cpu";
-            if (_settings.Current.DynamicTrayTempIcon && mode != "logo")
+            if (_disposed)
+                return;
+            var cfg = _settings.GetSnapshot();
+            try
             {
-                double val = (mode == "gpu" && s.GpuTempC > 1) ? s.GpuTempC : s.CpuTempC;
-                int rounded = (int)Math.Round(val);
-                int key = (mode == "gpu" ? 1000 : 0) + rounded;
-                if (key != _lastRenderedTrayTemp)
+                _trayIcon.Text = FormatTrayTooltip(s);
+                string mode = cfg.TrayBadgeMode ?? "cpu";
+                if (cfg.DynamicTrayTempIcon && mode != "logo")
                 {
-                    _lastRenderedTrayTemp = key;
-                    var nextIcon = DynamicTrayIconRenderer.CreateTempIcon(val);
-                    var prev = _dynamicTempIcon;
-                    _dynamicTempIcon = nextIcon;
-                    _trayIcon.Icon = nextIcon;
-                    prev?.Dispose();
+                    double val = (mode == "gpu" && s.GpuTempC > 1) ? s.GpuTempC : s.CpuTempC;
+                    int rounded = (int)Math.Round(val);
+                    int key = (mode == "gpu" ? 1000 : 0) + rounded;
+                    if (key != _lastRenderedTrayTemp)
+                    {
+                        _lastRenderedTrayTemp = key;
+                        var nextIcon = DynamicTrayIconRenderer.CreateTempIcon(val);
+                        var prev = _dynamicTempIcon;
+                        _dynamicTempIcon = nextIcon;
+                        _trayIcon.Icon = nextIcon;
+                        prev?.Dispose();
+                    }
+                }
+                else if (_lastRenderedTrayTemp != -999)
+                {
+                    _lastRenderedTrayTemp = -999;
+                    _trayIcon.Icon = _staticAppIcon;
                 }
             }
-            else if (_lastRenderedTrayTemp != -999)
+            catch { }
+
+            if (_miniHud == null && cfg.HudAutoShowOnLoad &&
+                (s.CpuTempC >= 85.0 || s.GpuTempC >= 78.0 || _benchmark.Status.Running))
             {
-                _lastRenderedTrayTemp = -999;
-                _trayIcon.Icon = _staticAppIcon;
+                EnsureMiniHudOpen();
             }
-        }
-        catch { }
 
-        if (System.Windows.Application.Current != null)
-        {
-            _ = System.Windows.Application.Current.Dispatcher.BeginInvoke(() =>
+            _miniHud?.UpdateSample(s);
+            if (_alertBanner != null)
             {
-                if (_miniHud == null && _settings.Current.HudAutoShowOnLoad &&
-                    (s.CpuTempC >= 85.0 || s.GpuTempC >= 78.0 || _benchmark.Status.Running))
-                {
-                    EnsureMiniHudOpen();
-                }
-
-                _miniHud?.UpdateSample(s);
-                if (_alertBanner != null)
-                {
-                    var fanState = _collector.FanController.BuildStateSnapshot(
-                        s.CpuTempC, s.GpuTempC, s.WindowsPowerPlan, s.MsiPowerPlan, _settings.Current.SyncFanWithPowerPlan);
-                    _alertBanner.UpdateAlertContent(
-                        _settings.Current,
-                        fanState.IsRestrictedLowFan ? "High Temperature | Restricted Fan Speed" : "Sustained High Temperature Alert",
-                        _collector.Identity.CanControlFans
-                            ? $"Click Auto to restore normal {s.WindowsPowerPlan} cooling."
-                            : "Temperatures remain elevated under sustained load.",
-                        s,
-                        fanState,
-                        playChime: false);
-                }
-            });
-        }
+                var fanState = _collector.FanController.BuildStateSnapshot(
+                    s.CpuTempC, s.GpuTempC, s.WindowsPowerPlan, s.MsiPowerPlan, cfg.SyncFanWithPowerPlan);
+                _alertBanner.UpdateAlertContent(
+                    cfg,
+                    fanState.IsRestrictedLowFan ? "High Temperature | Restricted Fan Speed" : "Sustained High Temperature Alert",
+                    _collector.Identity.CanControlFans
+                        ? $"Click Auto to restore normal {s.WindowsPowerPlan} cooling."
+                        : "Temperatures remain elevated under sustained load.",
+                    s,
+                    fanState,
+                    playChime: false);
+            }
+        });
     }
 
     private void CheckThermalAlertsAndAutomation(TelemetrySample s)
     {
-        var cfg = _settings.Current;
+        var cfg = _settings.GetSnapshot();
         var fanState = _collector.FanController.BuildStateSnapshot(
             s.CpuTempC, s.GpuTempC, s.WindowsPowerPlan, s.MsiPowerPlan, cfg.SyncFanWithPowerPlan);
 
@@ -544,7 +573,11 @@ public sealed class TrayApplicationContext : IDisposable
                 }
                 else
                 {
-                    _trayIcon.ShowBalloonTip(5000, headline, detail, ToolTipIcon.Warning);
+                    RunOnUiThread(() =>
+                    {
+                        if (!_disposed)
+                            _trayIcon.ShowBalloonTip(5000, headline, detail, ToolTipIcon.Warning);
+                    });
                 }
             }
         }
@@ -570,7 +603,11 @@ public sealed class TrayApplicationContext : IDisposable
                 }
                 else
                 {
-                    _trayIcon.ShowBalloonTip(5000, headline, detail, ToolTipIcon.Warning);
+                    RunOnUiThread(() =>
+                    {
+                        if (!_disposed)
+                            _trayIcon.ShowBalloonTip(5000, headline, detail, ToolTipIcon.Warning);
+                    });
                 }
             }
         }
@@ -588,28 +625,50 @@ public sealed class TrayApplicationContext : IDisposable
 
         _ = app.Dispatcher.BeginInvoke(() =>
         {
+            var cfg = _settings.GetSnapshot();
             var s = _collector.LatestSample ?? _collector.Collect();
             var fanState = _collector.FanController.BuildStateSnapshot(
-                s.CpuTempC, s.GpuTempC, s.WindowsPowerPlan, s.MsiPowerPlan, _settings.Current.SyncFanWithPowerPlan);
+                s.CpuTempC, s.GpuTempC, s.WindowsPowerPlan, s.MsiPowerPlan, cfg.SyncFanWithPowerPlan);
 
             if (_alertBanner == null)
             {
                 _alertBanner = new ThermalAlertBannerWindow(
-                    _settings.Current,
+                    cfg,
                     _collector.Identity.CanControlFans,
                     onSwitchToPlanAuto: () => ApplyQuickFanMode("auto"),
                     onEngageCoolerBoost: () => ApplyQuickFanMode("cooler_boost"),
                     onSnoozeTenMinutes: () => { _alertSnoozeUntilUtc = DateTime.UtcNow.AddMinutes(10); },
                     onOpenFanStudio: () => OpenDashboardToView("fans"));
                 _alertBanner.Closed += (_, _) => _alertBanner = null;
-                _alertBanner.UpdateAlertContent(_settings.Current, headline, detail, s, fanState, playChime);
+                _alertBanner.UpdateAlertContent(cfg, headline, detail, s, fanState, playChime);
                 _alertBanner.Show();
             }
             else
             {
-                _alertBanner.UpdateAlertContent(_settings.Current, headline, detail, s, fanState, playChime);
+                _alertBanner.UpdateAlertContent(cfg, headline, detail, s, fanState, playChime);
             }
         });
+    }
+
+    public void CloseAlertBannerOnUiThread()
+    {
+        var app = System.Windows.Application.Current;
+        if (app == null)
+            return;
+
+        if (app.Dispatcher.CheckAccess())
+        {
+            _alertBanner?.Close();
+            _alertBanner = null;
+        }
+        else
+        {
+            app.Dispatcher.Invoke(() =>
+            {
+                _alertBanner?.Close();
+                _alertBanner = null;
+            });
+        }
     }
 
     public void OpenDashboardToView(string viewName)
@@ -625,7 +684,8 @@ public sealed class TrayApplicationContext : IDisposable
             {
                 if (_window != null)
                 {
-                    _ = await _window.ExecuteScriptSafeAsync($"if(window.__switchAppView) window.__switchAppView('{viewName}');").ConfigureAwait(true);
+                    string safeView = JsonSerializer.Serialize(viewName ?? "overview");
+                    _ = await _window.ExecuteScriptSafeAsync($"if(window.__switchAppView) window.__switchAppView({safeView});").ConfigureAwait(true);
                 }
             });
         });
@@ -641,6 +701,10 @@ public sealed class TrayApplicationContext : IDisposable
         if (s.GpuTempC > 1)
         {
             parts.Add(string.Create(Inv, $"GPU {s.GpuTempC:F0}°C"));
+        }
+        else if (string.Equals(s.GpuPState, "D3 Sleep", StringComparison.OrdinalIgnoreCase))
+        {
+            parts.Add("GPU D3");
         }
         if (s.CpuFanRpm > 0)
         {
@@ -681,7 +745,7 @@ public sealed class TrayApplicationContext : IDisposable
             return;
         }
         _miniHud = new MiniHudWindow(
-            _settings.Current,
+            _settings.GetSnapshot(),
             _collector.Identity.CanControlFans,
             onQuickFanMode: ApplyQuickFanMode,
             onQuickPowerPlan: ApplyQuickWindowsPlan,
@@ -689,9 +753,7 @@ public sealed class TrayApplicationContext : IDisposable
             onOpenStudio: () => OpenDashboardToView("overlay"),
             mutateAndSaveSettings: mut =>
             {
-                var cur = _settings.Current;
-                mut(cur);
-                _ = _settings.Update(cur);
+                _ = _settings.Update(mut);
             });
         _miniHud.Closed += (_, _) => _miniHud = null;
         if (_collector.LatestSample != null)
@@ -742,7 +804,7 @@ public sealed class TrayApplicationContext : IDisposable
                     _apiRouter,
                     _appBaseDir,
                     _paths,
-                    () => _settings.Current.MinimizeToTrayOnClose,
+                    () => _settings.GetSnapshot().MinimizeToTrayOnClose,
                     OnMinimizedToTray,
                     visible => _collector.IsDashboardVisible = visible);
                 _collector.IsDashboardVisible = true;
@@ -838,10 +900,34 @@ public sealed class TrayApplicationContext : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        _settings.SettingsChanged -= OnSettingsChanged;
         _benchmark.Cancel();
-        _sampleTimer?.Dispose();
-        _trayIcon.Visible = false;
-        _trayIcon.Dispose();
+
+        lock (_timerLock)
+        {
+            _sampleTimer?.Dispose();
+            _sampleTimer = null;
+        }
+
+        var waitSw = Stopwatch.StartNew();
+        while (Volatile.Read(ref _isSampling) != 0 && waitSw.ElapsedMilliseconds < 500)
+        {
+            Thread.Sleep(15);
+        }
+
+        _benchmark.Dispose();
+        try
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+        }
+        catch { }
+        try
+        {
+            _trayMenu.Dispose();
+            _openItemFont.Dispose();
+        }
+        catch { }
         _dynamicTempIcon?.Dispose();
         _staticAppIcon.Dispose();
         _apiRouter.Dispose();

@@ -50,8 +50,124 @@ public sealed class TelemetryDatabaseTests : IDisposable
 
         var (res, pts, _) = _db.QueryHistory(t0, t0 + 120 * 2000L, maxPoints: 30);
         Assert.Equal("raw", res);
-        Assert.True(pts.Count <= 34);
+        Assert.True(pts.Count <= 30, $"Expected <= 30 points, got {pts.Count}.");
         Assert.Contains(pts, p => p.CpuTempC >= 96.0);
+    }
+
+    [Fact]
+    public void DownsamplingPreservesBothHighHeatPeakAndLowerHeatThrottleSample()
+    {
+        long t0 = 1_700_000_000_000L;
+        for (int i = 0; i < 40; i++)
+        {
+            _db.InsertSample(new TelemetrySample
+            {
+                Ts = t0 + (i * 1000L),
+                CpuTempC = i == 5 ? 99.0 : (i == 12 ? 80.0 : 50.0),
+                GpuTempC = 45.0,
+                CpuThrottling = i == 12,
+                WindowsPowerPlan = "Balanced"
+            }, 0);
+        }
+
+        var (_, pts, _) = _db.QueryHistory(t0, t0 + 40_000L, maxPoints: 4);
+        Assert.True(pts.Count <= 4);
+        Assert.Contains(pts, p => p.CpuTempC >= 98.5);
+        Assert.Contains(pts, p => p.CpuThrottling);
+    }
+
+    [Fact]
+    public void RollupQueryDoesNotLeakPriorBucketsBeforeFromTs()
+    {
+        long baseMinute = (1_700_000_000_000L / 60_000L) * 60_000L;
+        long beforeWindow = baseMinute - 10L * 60_000L;
+        long endWindow = baseMinute + 2L * 86_400_000L;
+
+        _db.InsertSample(new TelemetrySample { Ts = beforeWindow, CpuTempC = 99, WindowsPowerPlan = "Balanced" }, 0);
+        _db.InsertSample(new TelemetrySample { Ts = baseMinute, CpuTempC = 55, WindowsPowerPlan = "Balanced" }, 0);
+        _db.InsertSample(new TelemetrySample { Ts = endWindow, CpuTempC = 65, WindowsPowerPlan = "Balanced" }, 0);
+
+        var (res, pts, _) = _db.QueryHistory(baseMinute, endWindow, 500);
+        Assert.Equal("1m_rollup", res);
+        Assert.DoesNotContain(pts, p => p.Ts < baseMinute);
+    }
+
+    [Fact]
+    public void DuplicateTimestampDoesNotInflateRollupAverageOrCount()
+    {
+        long t0 = 1_700_000_000_000L;
+        _db.InsertSample(new TelemetrySample { Ts = t0, CpuTempC = 50, WindowsPowerPlan = "Balanced" }, 0);
+        _db.InsertSample(new TelemetrySample { Ts = t0, CpuTempC = 90, WindowsPowerPlan = "Balanced" }, 0);
+        _db.InsertSample(new TelemetrySample { Ts = t0 + 2000, CpuTempC = 70, WindowsPowerPlan = "Balanced" }, 0);
+
+        var sum = _db.ComputeWindowSummary(t0, t0 + 3000, "Dup Test", 2000);
+        Assert.Equal(2, sum.SampleCount);
+        Assert.Equal(60.0, sum.AvgCpuC);
+    }
+
+    [Fact]
+    public void ComputeWindowSummaryUsesNearestRankP95AndHalfSecondInterval()
+    {
+        long t0 = 1_700_000_000_000L;
+        for (int i = 1; i <= 20; i++)
+        {
+            _db.InsertSample(new TelemetrySample
+            {
+                Ts = t0 + i * 500L,
+                CpuTempC = 40.0 + i,
+                GpuTempC = 40.0,
+                WindowsPowerPlan = "Balanced"
+            }, 0);
+        }
+
+        var sum = _db.ComputeWindowSummary(t0, t0 + 25_000L, "P95 Test", 500);
+        Assert.Equal(20, sum.SampleCount);
+        // Nearest-rank P95 for n=20 is the 19th sorted element (59.0), not Max (60.0).
+        Assert.Equal(59.0, sum.P95CpuC);
+        Assert.Equal(60.0, sum.MaxCpuC);
+        Assert.Equal(0.2, sum.DurationMinutes);
+    }
+
+    [Fact]
+    public void EscapeCsvFieldNeutralizesNewlineAndLeadingWhitespaceFormulas()
+    {
+        Assert.StartsWith("'", TelemetryDatabase.EscapeCsvField("\n=CMD|' /C calc'!A0").TrimStart('"'));
+        Assert.StartsWith("'", TelemetryDatabase.EscapeCsvField(" =1+1"));
+    }
+
+    [Fact]
+    public void DisposingOneDatabaseDoesNotDisruptPeerDatabase()
+    {
+        string peerDir = Path.Combine(Path.GetTempPath(), $"cs-db-peer-{Guid.NewGuid():N}");
+        try
+        {
+            using var peer = new TelemetryDatabase(peerDir);
+            peer.InsertSample(new TelemetrySample { Ts = 1_700_000_000_000L, CpuTempC = 61, WindowsPowerPlan = "Balanced" }, 0);
+
+            string temp2Dir = Path.Combine(Path.GetTempPath(), $"cs-db-tmp-{Guid.NewGuid():N}");
+            using (var temp2 = new TelemetryDatabase(temp2Dir))
+            {
+                temp2.InsertSample(new TelemetrySample { Ts = 1_700_000_000_000L, CpuTempC = 55, WindowsPowerPlan = "Balanced" }, 0);
+            }
+            try
+            {
+                Directory.Delete(temp2Dir, true);
+            }
+            catch { }
+
+            var (_, pts, _) = peer.QueryHistory(0, 1_700_000_010_000L);
+            Assert.Single(pts);
+            Assert.Equal(61, pts[0].CpuTempC);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(peerDir))
+                    Directory.Delete(peerDir, true);
+            }
+            catch { }
+        }
     }
 
     [Fact]

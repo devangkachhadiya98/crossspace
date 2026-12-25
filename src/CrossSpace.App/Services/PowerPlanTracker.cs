@@ -58,11 +58,10 @@ public sealed class PowerPlanTracker
     [DllImport("powrprof.dll")]
     private static extern uint PowerSetActiveOverlayScheme(Guid OverlaySchemeGuid);
 
-    private static readonly Guid GuidBetterBattery = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
-    private static readonly Guid GuidBestEfficiency = new("ded574b5-45a0-4f42-8737-46345c09c238");
+    private static readonly Guid GuidBestEfficiency = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
     private static readonly Guid GuidBalancedOverlay = Guid.Empty;
     private static readonly Guid GuidBetterPerformance = new("3af9b8d9-7c97-431d-ad78-34a8bfaa439f");
-    private static readonly Guid GuidBestPerformance = new("e9a42b02-d5df-448d-aa00-03f14749eb61");
+    private static readonly Guid GuidBestPerformance = new("ded574b5-45a0-4f42-8737-46345c09c238");
 
     private static readonly Dictionary<Guid, string> KnownSchemes = new()
     {
@@ -133,12 +132,7 @@ public sealed class PowerPlanTracker
         scenarioId = Math.Clamp(scenarioId, 0, 5);
         int owCode = scenarioId == 0 ? 61 : scenarioId;
 
-        bool centralServerRunning = false;
-        try
-        {
-            centralServerRunning = Process.GetProcessesByName("MSI.CentralServer").Length > 0;
-        }
-        catch { }
+        bool centralServerRunning = IsProcessRunning("MSI.CentralServer");
 
         if (centralServerRunning)
         {
@@ -216,7 +210,7 @@ public sealed class PowerPlanTracker
             }
 
             var (_, activeId, _) = ReadMsiCenterScenarioLive(0);
-            if ((activeId == 1 || activeId == 5) && Process.GetProcessesByName("MSI.CentralServer").Length > 0)
+            if ((activeId == 1 || activeId == 5) && IsProcessRunning("MSI.CentralServer"))
             {
                 using var genKey = Registry.LocalMachine.OpenSubKey(MsiGeneralSettingKeyPath, writable: true);
                 if (genKey != null)
@@ -389,7 +383,7 @@ public sealed class PowerPlanTracker
             {
                 if (overlay == Guid.Empty)
                     return "Balanced";
-                if (overlay == GuidBestEfficiency || overlay == GuidBetterBattery)
+                if (overlay == GuidBestEfficiency)
                     return "Best Power Efficiency";
                 if (overlay == GuidBestPerformance)
                     return "Best Performance";
@@ -504,6 +498,24 @@ public sealed class PowerPlanTracker
         _ => "Balanced"
     };
 
+    private static bool IsProcessRunning(string processName)
+    {
+        try
+        {
+            var procs = Process.GetProcessesByName(processName);
+            bool found = procs.Length > 0;
+            foreach (var p in procs)
+            {
+                p.Dispose();
+            }
+            return found;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static void PopulateUniversalSystemIdentity(HardwareIdentity id)
     {
         string mfg = "";
@@ -515,11 +527,15 @@ public sealed class PowerPlanTracker
         try
         {
             using var csSearcher = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem");
-            foreach (ManagementObject obj in csSearcher.Get())
+            using var col = csSearcher.Get();
+            foreach (ManagementObject obj in col)
             {
-                mfg = (obj["Manufacturer"]?.ToString() ?? "").Trim();
-                model = (obj["Model"]?.ToString() ?? "").Trim();
-                break;
+                using (obj)
+                {
+                    mfg = (obj["Manufacturer"]?.ToString() ?? "").Trim();
+                    model = (obj["Model"]?.ToString() ?? "").Trim();
+                    break;
+                }
             }
         }
         catch { }
@@ -527,11 +543,15 @@ public sealed class PowerPlanTracker
         try
         {
             using var bbSearcher = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard");
-            foreach (ManagementObject obj in bbSearcher.Get())
+            using var col = bbSearcher.Get();
+            foreach (ManagementObject obj in col)
             {
-                boardMfg = (obj["Manufacturer"]?.ToString() ?? "").Trim();
-                boardProd = (obj["Product"]?.ToString() ?? "").Trim();
-                break;
+                using (obj)
+                {
+                    boardMfg = (obj["Manufacturer"]?.ToString() ?? "").Trim();
+                    boardProd = (obj["Product"]?.ToString() ?? "").Trim();
+                    break;
+                }
             }
         }
         catch { }
@@ -539,10 +559,14 @@ public sealed class PowerPlanTracker
         try
         {
             using var biosSearcher = new ManagementObjectSearcher("SELECT SMBIOSBIOSVersion FROM Win32_BIOS");
-            foreach (ManagementObject obj in biosSearcher.Get())
+            using var col = biosSearcher.Get();
+            foreach (ManagementObject obj in col)
             {
-                biosVer = (obj["SMBIOSBIOSVersion"]?.ToString() ?? "").Trim();
-                break;
+                using (obj)
+                {
+                    biosVer = (obj["SMBIOSBIOSVersion"]?.ToString() ?? "").Trim();
+                    break;
+                }
             }
         }
         catch { }
@@ -550,9 +574,15 @@ public sealed class PowerPlanTracker
         try
         {
             using var batSearcher = new ManagementObjectSearcher("SELECT Availability FROM Win32_Battery");
+            using var col = batSearcher.Get();
             int batCnt = 0;
-            foreach (var _ in batSearcher.Get())
-                batCnt++;
+            foreach (ManagementObject obj in col)
+            {
+                using (obj)
+                {
+                    batCnt++;
+                }
+            }
             id.HasBattery = batCnt > 0;
         }
         catch

@@ -6,7 +6,7 @@ using System.Runtime.Intrinsics.X86;
 
 namespace CrossSpace.App.Services;
 
-public sealed class BenchmarkRunner
+public sealed class BenchmarkRunner : IDisposable
 {
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private readonly HardwareCollector _collector;
@@ -49,7 +49,7 @@ public sealed class BenchmarkRunner
                 ControlMask = 0x1,
                 StateMask = 0
             };
-            _ = SetThreadInformation(GetCurrentThread(), 0, ref st, Marshal.SizeOf<THREAD_POWER_THROTTLING_STATE>());
+            _ = SetThreadInformation(GetCurrentThread(), 3, ref st, Marshal.SizeOf<THREAD_POWER_THROTTLING_STATE>());
         }
         catch { }
     }
@@ -133,147 +133,149 @@ public sealed class BenchmarkRunner
         long runStartTs,
         CancellationToken token)
     {
-        int totalSec = endless ? 0 : loadSec + cooldownSec;
-        var initial = _collector.Collect();
-        double startCpuC = initial.CpuTempC;
-        double startGpuC = initial.GpuTempC;
-        string winPlan = initial.WindowsPowerPlan;
-        string msiPlan = initial.MsiPowerPlan;
         bool restoredBoostNeeded = false;
-
-        if (autoCoolerBoost && !initial.CoolerBoostActive)
-        {
-            try
-            {
-                OnAutoCoolerBoostToggle?.Invoke(true);
-                restoredBoostNeeded = true;
-            }
-            catch { }
-        }
-
-        string fanProfileUsed = (autoCoolerBoost || initial.CoolerBoostActive)
-            ? "Max Boost"
-            : (string.IsNullOrWhiteSpace(initial.FanMode) || initial.FanMode == "auto" ? "Auto" : initial.FanMode);
-
-        using var loadStopCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        CancellationTokenSource? loadStopCts = null;
         var workerTasks = new List<Task>();
-        string boundGpuName = mode == "igpu_compute"
-            ? (!string.IsNullOrWhiteSpace(_collector.Identity.IntegratedGpuName) ? _collector.Identity.IntegratedGpuName : "Integrated GPU")
-            : (!string.IsNullOrWhiteSpace(_collector.Identity.GpuName) ? _collector.Identity.GpuName : "Graphics Adapter");
-
-        bool runCpuAllCore = mode is "cpu_multi" or "combined_soak" or "total_torture";
-        bool runDiscreteGpu = mode is "gpu_compute" or "combined_soak" or "total_torture";
-        bool runIntegratedGpu = mode is "igpu_compute" || (mode == "total_torture" && _collector.Identity.HasHybridDualGpu);
-        bool runRamAndCache = mode is "cpu_single_ram" or "total_torture";
-
-        long totalFlopsRetired = 0;
-        var computeSw = Stopwatch.StartNew();
-
-        if (runCpuAllCore)
-        {
-            int workers = Math.Max(2, Environment.ProcessorCount);
-            for (int w = 0; w < workers; w++)
-            {
-                int seedW = w;
-                workerTasks.Add(Task.Factory.StartNew(() =>
-                {
-                    Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-                    ForceThreadHighPerformanceQoS();
-                    RunAvx2FmaCpuBurner(seedW, intensityPct, ref totalFlopsRetired, loadStopCts.Token);
-                }, loadStopCts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default));
-            }
-        }
-
-        if (runRamAndCache)
-        {
-            int ramWorkers = mode == "total_torture" ? 4 : Math.Max(4, Environment.ProcessorCount);
-            int totalMb = mode == "total_torture" ? 256 : 512;
-            int doublesPerWorker = Math.Max(8 * 1024 * 1024, (totalMb * 1024 * 1024) / ramWorkers) / sizeof(double);
-            for (int w = 0; w < ramWorkers; w++)
-            {
-                int seedW = w;
-                workerTasks.Add(Task.Factory.StartNew(() =>
-                {
-                    Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-                    ForceThreadHighPerformanceQoS();
-                    RunDramAndCacheBurner(seedW, doublesPerWorker, intensityPct, ref totalFlopsRetired, loadStopCts.Token);
-                }, loadStopCts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default));
-            }
-        }
-
-        Directory.CreateDirectory(_logsDir);
-
-        if (runDiscreteGpu)
-        {
-            workerTasks.Add(Task.Run(async () =>
-            {
-                try
-                {
-                    await GpuComputeStress.RunStressAsync(
-                        intensityPct,
-                        targetIntegratedGpu: false,
-                        _logsDir,
-                        adapterName => boundGpuName = adapterName,
-                        loadStopCts.Token,
-                        flops => Interlocked.Add(ref totalFlopsRetired, flops)).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception ex)
-                {
-                    try
-                    {
-                        File.AppendAllText(Path.Combine(_logsDir, "gpu_stress.log"), $"{DateTime.Now:HH:mm:ss} ERR: {ex}{Environment.NewLine}");
-                    }
-                    catch { }
-                }
-            }, loadStopCts.Token));
-        }
-
-        if (runIntegratedGpu)
-        {
-            workerTasks.Add(Task.Run(async () =>
-            {
-                try
-                {
-                    await GpuComputeStress.RunStressAsync(
-                        intensityPct,
-                        targetIntegratedGpu: true,
-                        _logsDir,
-                        adapterName => { if (!runDiscreteGpu) boundGpuName = adapterName; },
-                        loadStopCts.Token,
-                        flops => Interlocked.Add(ref totalFlopsRetired, flops)).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception ex)
-                {
-                    try
-                    {
-                        File.AppendAllText(Path.Combine(_logsDir, "gpu_stress.log"), $"{DateTime.Now:HH:mm:ss} iGPU ERR: {ex}{Environment.NewLine}");
-                    }
-                    catch { }
-                }
-            }, loadStopCts.Token));
-        }
-
-        double cpuSafetyCutC = _collector.Identity.CpuTjMaxC >= 85 && _collector.Identity.CpuTjMaxC <= 105
-            ? Math.Min(99.0, _collector.Identity.CpuTjMaxC - 1.0)
-            : 99.0;
-        double gpuSafetyCutC = _collector.Identity.GpuThermalLimitC >= 78 && _collector.Identity.GpuThermalLimitC <= 95
-            ? Math.Min(92.0, _collector.Identity.GpuThermalLimitC + 2.0)
-            : 89.0;
-
-        double peakCpuC = startCpuC, peakGpuC = startGpuC;
-        double peakCpuW = initial.CpuPowerW, peakGpuW = initial.GpuPowerW;
-        double peakCombW = initial.CpuPowerW + initial.GpuPowerW;
-        int peakFanRpm = Math.Max(initial.CpuFanRpm, initial.GpuFanRpm);
-        double sumCpuC = 0, sumClk = 0, sumCpuPwr = 0, sumGpuPwr = 0, sumGpuClk = 0;
-        int loadSamples = 0, throttledSamples = 0;
-        bool safetyCutoffTriggered = false;
-        bool userStoppedEndless = false;
-        double measuredGflops = 0;
 
         try
         {
+            int totalSec = endless ? 0 : loadSec + cooldownSec;
+            var initial = _collector.Collect();
+            double startCpuC = initial.CpuTempC;
+            double startGpuC = initial.GpuTempC;
+            string winPlan = initial.WindowsPowerPlan;
+            string msiPlan = initial.MsiPowerPlan;
+
+            if (autoCoolerBoost && !initial.CoolerBoostActive)
+            {
+                try
+                {
+                    OnAutoCoolerBoostToggle?.Invoke(true);
+                    restoredBoostNeeded = true;
+                }
+                catch { }
+            }
+
+            string fanProfileUsed = (autoCoolerBoost || initial.CoolerBoostActive)
+                ? "Max Boost"
+                : (string.IsNullOrWhiteSpace(initial.FanMode) || initial.FanMode == "auto" ? "Auto" : initial.FanMode);
+
+            loadStopCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            string boundGpuName = mode == "igpu_compute"
+                ? (!string.IsNullOrWhiteSpace(_collector.Identity.IntegratedGpuName) ? _collector.Identity.IntegratedGpuName : "Integrated GPU")
+                : (!string.IsNullOrWhiteSpace(_collector.Identity.GpuName) ? _collector.Identity.GpuName : "Graphics Adapter");
+
+            bool runCpuAllCore = mode is "cpu_multi" or "combined_soak" or "total_torture";
+            bool runDiscreteGpu = mode is "gpu_compute" or "combined_soak" or "total_torture";
+            bool runIntegratedGpu = mode is "igpu_compute" || (mode == "total_torture" && _collector.Identity.HasHybridDualGpu);
+            bool runRamAndCache = mode is "cpu_single_ram" or "total_torture";
+
+            long totalFlopsRetired = 0;
+            var computeSw = Stopwatch.StartNew();
+
+            if (runCpuAllCore)
+            {
+                int workers = Math.Max(2, Environment.ProcessorCount);
+                for (int w = 0; w < workers; w++)
+                {
+                    int seedW = w;
+                    workerTasks.Add(Task.Factory.StartNew(() =>
+                    {
+                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                        ForceThreadHighPerformanceQoS();
+                        RunAvx2FmaCpuBurner(seedW, intensityPct, ref totalFlopsRetired, loadStopCts.Token);
+                    }, loadStopCts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+                }
+            }
+
+            if (runRamAndCache)
+            {
+                int ramWorkers = mode == "total_torture" ? 4 : Math.Max(4, Environment.ProcessorCount);
+                int totalMb = mode == "total_torture" ? 256 : 512;
+                int doublesPerWorker = Math.Max(8 * 1024 * 1024, (totalMb * 1024 * 1024) / ramWorkers) / sizeof(double);
+                for (int w = 0; w < ramWorkers; w++)
+                {
+                    int seedW = w;
+                    workerTasks.Add(Task.Factory.StartNew(() =>
+                    {
+                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                        ForceThreadHighPerformanceQoS();
+                        RunDramAndCacheBurner(seedW, doublesPerWorker, intensityPct, ref totalFlopsRetired, loadStopCts.Token);
+                    }, loadStopCts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default));
+                }
+            }
+
+            Directory.CreateDirectory(_logsDir);
+
+            if (runDiscreteGpu)
+            {
+                workerTasks.Add(Task.Run(async () =>
+                {
+                    try
+                    {
+                        await GpuComputeStress.RunStressAsync(
+                            intensityPct,
+                            targetIntegratedGpu: false,
+                            _logsDir,
+                            adapterName => boundGpuName = adapterName,
+                            loadStopCts.Token,
+                            flops => Interlocked.Add(ref totalFlopsRetired, flops)).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex)
+                    {
+                        try
+                        {
+                            File.AppendAllText(Path.Combine(_logsDir, "gpu_stress.log"), $"{DateTime.Now:HH:mm:ss} ERR: {ex}{Environment.NewLine}");
+                        }
+                        catch { }
+                    }
+                }, loadStopCts.Token));
+            }
+
+            if (runIntegratedGpu)
+            {
+                workerTasks.Add(Task.Run(async () =>
+                {
+                    try
+                    {
+                        await GpuComputeStress.RunStressAsync(
+                            intensityPct,
+                            targetIntegratedGpu: true,
+                            _logsDir,
+                            adapterName => { if (!runDiscreteGpu) boundGpuName = adapterName; },
+                            loadStopCts.Token,
+                            flops => Interlocked.Add(ref totalFlopsRetired, flops)).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex)
+                    {
+                        try
+                        {
+                            File.AppendAllText(Path.Combine(_logsDir, "gpu_stress.log"), $"{DateTime.Now:HH:mm:ss} iGPU ERR: {ex}{Environment.NewLine}");
+                        }
+                        catch { }
+                    }
+                }, loadStopCts.Token));
+            }
+
+            double cpuSafetyCutC = _collector.Identity.CpuTjMaxC >= 85 && _collector.Identity.CpuTjMaxC <= 105
+                ? Math.Min(99.0, _collector.Identity.CpuTjMaxC - 1.0)
+                : 99.0;
+            double gpuSafetyCutC = _collector.Identity.GpuThermalLimitC >= 78 && _collector.Identity.GpuThermalLimitC <= 95
+                ? Math.Min(92.0, _collector.Identity.GpuThermalLimitC + 2.0)
+                : 89.0;
+
+            double peakCpuC = startCpuC, peakGpuC = startGpuC;
+            double peakCpuW = initial.CpuPowerW, peakGpuW = initial.GpuPowerW;
+            double peakCombW = initial.CpuPowerW + initial.GpuPowerW;
+            int peakFanRpm = Math.Max(initial.CpuFanRpm, initial.GpuFanRpm);
+            double sumCpuC = 0, sumClk = 0, sumCpuPwr = 0, sumGpuPwr = 0, sumGpuClk = 0;
+            int loadSamples = 0, throttledSamples = 0;
+            bool safetyCutoffTriggered = false;
+            bool userStoppedEndless = false;
+            double measuredGflops = 0;
+
             for (int sec = 1; sec <= loadSec; sec++)
             {
                 try
@@ -518,7 +520,8 @@ public sealed class BenchmarkRunner
         }
         catch (OperationCanceledException)
         {
-            loadStopCts.Cancel();
+            loadStopCts?.Cancel();
+            await WaitWorkersQuietlyAsync(workerTasks).ConfigureAwait(false);
             Status = new BenchmarkLiveStatus
             {
                 Running = false,
@@ -531,7 +534,8 @@ public sealed class BenchmarkRunner
         }
         catch (Exception ex)
         {
-            loadStopCts.Cancel();
+            loadStopCts?.Cancel();
+            await WaitWorkersQuietlyAsync(workerTasks).ConfigureAwait(false);
             Status = new BenchmarkLiveStatus
             {
                 Running = false,
@@ -544,6 +548,9 @@ public sealed class BenchmarkRunner
         }
         finally
         {
+            loadStopCts?.Cancel();
+            await WaitWorkersQuietlyAsync(workerTasks).ConfigureAwait(false);
+            loadStopCts?.Dispose();
             if (restoredBoostNeeded)
             {
                 try
@@ -552,6 +559,31 @@ public sealed class BenchmarkRunner
                 }
                 catch { }
             }
+        }
+    }
+
+    private static async Task WaitWorkersQuietlyAsync(List<Task> workerTasks)
+    {
+        if (workerTasks.Count == 0)
+            return;
+        try
+        {
+            await Task.WhenAny(Task.WhenAll(workerTasks), Task.Delay(3500)).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            try
+            {
+                _cts?.Cancel();
+            }
+            catch { }
+            _cts?.Dispose();
+            _cts = null;
         }
     }
 
@@ -600,10 +632,23 @@ public sealed class BenchmarkRunner
 
                     Interlocked.Add(ref totalFlops, 4_194_304L);
 
-                    if (v1.GetElement(0) > 1e12 || v1.GetElement(0) < -1e12)
+                    if (!double.IsFinite(v0.GetElement(0)) || Math.Abs(v0.GetElement(0)) > 1e12 ||
+                        !double.IsFinite(v1.GetElement(0)) || Math.Abs(v1.GetElement(0)) > 1e12 ||
+                        !double.IsFinite(v2.GetElement(0)) || Math.Abs(v2.GetElement(0)) > 1e12 ||
+                        !double.IsFinite(v3.GetElement(0)) || Math.Abs(v3.GetElement(0)) > 1e12 ||
+                        !double.IsFinite(v4.GetElement(0)) || Math.Abs(v4.GetElement(0)) > 1e12 ||
+                        !double.IsFinite(v5.GetElement(0)) || Math.Abs(v5.GetElement(0)) > 1e12 ||
+                        !double.IsFinite(v6.GetElement(0)) || Math.Abs(v6.GetElement(0)) > 1e12 ||
+                        !double.IsFinite(v7.GetElement(0)) || Math.Abs(v7.GetElement(0)) > 1e12)
                     {
-                        v1 = Vector256.Create(1.5, 1.6, 1.7, 1.8);
-                        v3 = Vector256.Create(2.3, 2.4, 2.5, 2.6);
+                        v0 = Vector256.Create(1.1 + seed * 0.01, 1.2, 1.3, 1.4);
+                        v1 = Vector256.Create(1.5, 1.6 + seed * 0.01, 1.7, 1.8);
+                        v2 = Vector256.Create(1.9, 2.0, 2.1 + seed * 0.01, 2.2);
+                        v3 = Vector256.Create(2.3, 2.4, 2.5, 2.6 + seed * 0.01);
+                        v4 = Vector256.Create(0.71, 0.82, 0.93, 1.04);
+                        v5 = Vector256.Create(1.15, 1.26, 1.37, 1.48);
+                        v6 = Vector256.Create(1.59, 1.70, 1.81, 1.92);
+                        v7 = Vector256.Create(2.03, 2.14, 2.25, 2.36);
                     }
                     Avx.Store(ptr, v0);
 
@@ -637,6 +682,20 @@ public sealed class BenchmarkRunner
                 s7 = Math.FusedMultiplyAdd(s7, 1.0000001, -0.0000011);
             }
             Interlocked.Add(ref totalFlops, 3_200_000L);
+            if (!double.IsFinite(s0) || Math.Abs(s0) > 1e12 || !double.IsFinite(s1) || Math.Abs(s1) > 1e12 ||
+                !double.IsFinite(s2) || Math.Abs(s2) > 1e12 || !double.IsFinite(s3) || Math.Abs(s3) > 1e12 ||
+                !double.IsFinite(s4) || Math.Abs(s4) > 1e12 || !double.IsFinite(s5) || Math.Abs(s5) > 1e12 ||
+                !double.IsFinite(s6) || Math.Abs(s6) > 1e12 || !double.IsFinite(s7) || Math.Abs(s7) > 1e12)
+            {
+                s0 = 1.1 + seed * 0.01;
+                s1 = 1.2;
+                s2 = 1.3;
+                s3 = 1.4;
+                s4 = 1.5;
+                s5 = 1.6;
+                s6 = 1.7;
+                s7 = 1.8;
+            }
             l1Scratch[0] = s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7;
             if (intensityPct < 99 && sliceSw.Elapsed.TotalMilliseconds >= activeMsTarget)
             {
@@ -667,6 +726,14 @@ public sealed class BenchmarkRunner
                 acc1 = Math.FusedMultiplyAdd(acc1, 0.9999993, buf[i + 8] * 0.00001);
                 acc2 = Math.FusedMultiplyAdd(acc2, 0.9999995, buf[i + 16] * 0.00001);
                 acc3 = Math.FusedMultiplyAdd(acc3, 0.9999997, buf[i + 24] * 0.00001);
+                if (!double.IsFinite(acc0) || Math.Abs(acc0) > 1e12 || !double.IsFinite(acc1) || Math.Abs(acc1) > 1e12 ||
+                    !double.IsFinite(acc2) || Math.Abs(acc2) > 1e12 || !double.IsFinite(acc3) || Math.Abs(acc3) > 1e12)
+                {
+                    acc0 = 1.4142135 + seed;
+                    acc1 = 2.7182818;
+                    acc2 = 3.1415926;
+                    acc3 = 1.6180339;
+                }
                 buf[i] = acc0;
                 buf[i + 8] = acc1;
                 buf[i + 16] = acc2;

@@ -68,6 +68,12 @@ public sealed class HardwareCollector : IDisposable
 
     private double _smoothedCpuPowerW = 14.0;
     private double _dxgiTotalVramMb;
+    private uint _dGpuDevInst;
+    private DateTime _lastNvmlPollUtc = DateTime.MinValue;
+    private NvmlGpuSnapshot? _lastNvmlSnap;
+    private DateTime _lastD3SeenUtc = DateTime.MinValue;
+    private bool _inD3SleepState;
+    private double _smoothedCpuTempC;
 
     private long _lastCounterSwTicks;
     private double _cachedCpuUtilPct;
@@ -120,6 +126,40 @@ public sealed class HardwareCollector : IDisposable
         public ulong ullAvailExtendedVirtual;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DEVPROPKEY
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    private static readonly DEVPROPKEY DEVPKEY_Device_PowerData = new()
+    {
+        fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"),
+        pid = 32
+    };
+
+    private const uint CM_GETIDLIST_FILTER_CLASS = 0x00000200;
+    private const uint CM_GETIDLIST_FILTER_PRESENT = 0x00000100;
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_Device_ID_List_SizeW(out uint pulLen, string? pszFilter, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_Device_ID_ListW(string? pszFilter, [Out] char[] buffer, uint bufferLen, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Locate_DevNodeW(out uint pdnDevInst, string pDeviceID, uint ulFlags);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_DevNode_PropertyW(
+        uint dnDevInst,
+        ref DEVPROPKEY propertyKey,
+        out uint propertyType,
+        byte[]? propertyBuffer,
+        ref uint propertyBufferSize,
+        uint ulFlags);
+
     [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalMemoryStatusEx([In, Out] MEMORYSTATUSEX lpBuffer);
@@ -128,12 +168,73 @@ public sealed class HardwareCollector : IDisposable
     {
         InitializePerformanceCounters();
         InitializeIdentity();
+        if (Identity.HasHybridDualGpu)
+        {
+            _dGpuDevInst = TryFindDiscreteGpuDevInst();
+        }
         if (Identity.IsMsiHardware)
         {
             FanController.EnableMsiHardwareSupport();
         }
         InitializeLibreHardwareMonitor();
         PrimeNetworkCounters();
+    }
+
+    private static uint TryFindDiscreteGpuDevInst()
+    {
+        try
+        {
+            const string displayClassGuid = "{4d36e968-e325-11ce-bfc1-08002be10318}";
+            uint flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+            if (CM_Get_Device_ID_List_SizeW(out uint len, displayClassGuid, flags) != 0 || len == 0 || len > 65536)
+                return 0;
+
+            var buf = new char[len];
+            if (CM_Get_Device_ID_ListW(displayClassGuid, buf, len, flags) != 0)
+                return 0;
+
+            string multi = new(buf);
+            uint fallbackAmd = 0;
+            foreach (var instId in multi.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (instId.StartsWith(@"PCI\VEN_10DE", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (CM_Locate_DevNodeW(out uint devInst, instId, 0) == 0)
+                        return devInst;
+                }
+                else if (fallbackAmd == 0 && instId.StartsWith(@"PCI\VEN_1002", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (CM_Locate_DevNodeW(out uint devInst, instId, 0) == 0)
+                        fallbackAmd = devInst;
+                }
+            }
+            return fallbackAmd;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private bool IsDiscreteGpuInD3()
+    {
+        if (_dGpuDevInst == 0)
+            return false;
+
+        try
+        {
+            var key = DEVPKEY_Device_PowerData;
+            byte[] data = new byte[64];
+            uint size = (uint)data.Length;
+            if (CM_Get_DevNode_PropertyW(_dGpuDevInst, ref key, out _, data, ref size, 0) == 0 && size >= 8)
+            {
+                uint curPowerState = BitConverter.ToUInt32(data, 4);
+                return curPowerState >= 4;
+            }
+        }
+        catch { }
+
+        return false;
     }
 
     private void InitializeIdentity()
@@ -212,20 +313,24 @@ public sealed class HardwareCollector : IDisposable
         try
         {
             using var searcher = new ManagementObjectSearcher("SELECT Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, L2CacheSize, L3CacheSize FROM Win32_Processor");
-            foreach (ManagementObject obj in searcher.Get())
+            using var col = searcher.Get();
+            foreach (ManagementObject obj in col)
             {
-                Identity.CpuName = (obj["Name"]?.ToString() ?? Identity.CpuName).Trim();
-                if (obj["NumberOfCores"] != null && int.TryParse(obj["NumberOfCores"].ToString(), NumberStyles.Any, Inv, out int pCores) && pCores > 0)
-                    Identity.PhysicalCores = pCores;
-                if (obj["NumberOfLogicalProcessors"] != null && int.TryParse(obj["NumberOfLogicalProcessors"].ToString(), NumberStyles.Any, Inv, out int lCores) && lCores > 0)
-                    Identity.LogicalCores = lCores;
-                if (obj["MaxClockSpeed"] != null && double.TryParse(obj["MaxClockSpeed"].ToString(), NumberStyles.Any, Inv, out double mhz) && mhz > 400)
-                    Identity.CpuBaseMhz = mhz;
-                if (obj["L2CacheSize"] != null && double.TryParse(obj["L2CacheSize"].ToString(), NumberStyles.Any, Inv, out double l2Kb) && l2Kb > 0)
-                    Identity.CpuL2CacheMb = Math.Round(l2Kb / 1024.0, 1);
-                if (obj["L3CacheSize"] != null && double.TryParse(obj["L3CacheSize"].ToString(), NumberStyles.Any, Inv, out double l3Kb) && l3Kb > 0)
-                    Identity.CpuL3CacheMb = Math.Round(l3Kb / 1024.0, 1);
-                break;
+                using (obj)
+                {
+                    Identity.CpuName = (obj["Name"]?.ToString() ?? Identity.CpuName).Trim();
+                    if (obj["NumberOfCores"] != null && int.TryParse(obj["NumberOfCores"].ToString(), NumberStyles.Any, Inv, out int pCores) && pCores > 0)
+                        Identity.PhysicalCores = pCores;
+                    if (obj["NumberOfLogicalProcessors"] != null && int.TryParse(obj["NumberOfLogicalProcessors"].ToString(), NumberStyles.Any, Inv, out int lCores) && lCores > 0)
+                        Identity.LogicalCores = lCores;
+                    if (obj["MaxClockSpeed"] != null && double.TryParse(obj["MaxClockSpeed"].ToString(), NumberStyles.Any, Inv, out double mhz) && mhz > 400)
+                        Identity.CpuBaseMhz = mhz;
+                    if (obj["L2CacheSize"] != null && double.TryParse(obj["L2CacheSize"].ToString(), NumberStyles.Any, Inv, out double l2Kb) && l2Kb > 0)
+                        Identity.CpuL2CacheMb = Math.Round(l2Kb / 1024.0, 1);
+                    if (obj["L3CacheSize"] != null && double.TryParse(obj["L3CacheSize"].ToString(), NumberStyles.Any, Inv, out double l3Kb) && l3Kb > 0)
+                        Identity.CpuL3CacheMb = Math.Round(l3Kb / 1024.0, 1);
+                    break;
+                }
             }
         }
         catch { }
@@ -235,28 +340,32 @@ public sealed class HardwareCollector : IDisposable
         try
         {
             using var vcSearcher = new ManagementObjectSearcher("SELECT Name, DriverVersion FROM Win32_VideoController");
-            foreach (ManagementObject obj in vcSearcher.Get())
+            using var col = vcSearcher.Get();
+            foreach (ManagementObject obj in col)
             {
-                string vn = (obj["Name"]?.ToString() ?? "").Trim();
-                string drv = (obj["DriverVersion"]?.ToString() ?? "").Trim();
-                if (string.IsNullOrEmpty(vn))
-                    continue;
-                bool isIgpuController =
-                    (!string.IsNullOrEmpty(Identity.IntegratedGpuName) && vn.Equals(Identity.IntegratedGpuName, StringComparison.OrdinalIgnoreCase))
-                    || (vn.Contains("Intel", StringComparison.OrdinalIgnoreCase) && !vn.Contains("Arc", StringComparison.OrdinalIgnoreCase))
-                    || vn.Contains("UHD", StringComparison.OrdinalIgnoreCase)
-                    || vn.Contains("Iris", StringComparison.OrdinalIgnoreCase)
-                    || vn.Contains("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase)
-                    || vn.Contains("Vega", StringComparison.OrdinalIgnoreCase);
-                if (isIgpuController)
+                using (obj)
                 {
-                    if (string.IsNullOrEmpty(Identity.IntegratedGpuName))
-                        Identity.IntegratedGpuName = vn;
-                    Identity.IntegratedGpuDriverVersion = drv;
-                }
-                else if (string.IsNullOrEmpty(Identity.GpuDriverVersion) && !string.IsNullOrEmpty(drv))
-                {
-                    Identity.GpuDriverVersion = drv;
+                    string vn = (obj["Name"]?.ToString() ?? "").Trim();
+                    string drv = (obj["DriverVersion"]?.ToString() ?? "").Trim();
+                    if (string.IsNullOrEmpty(vn))
+                        continue;
+                    bool isIgpuController =
+                        (!string.IsNullOrEmpty(Identity.IntegratedGpuName) && vn.Equals(Identity.IntegratedGpuName, StringComparison.OrdinalIgnoreCase))
+                        || (vn.Contains("Intel", StringComparison.OrdinalIgnoreCase) && !vn.Contains("Arc", StringComparison.OrdinalIgnoreCase))
+                        || vn.Contains("UHD", StringComparison.OrdinalIgnoreCase)
+                        || vn.Contains("Iris", StringComparison.OrdinalIgnoreCase)
+                        || vn.Contains("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase)
+                        || vn.Contains("Vega", StringComparison.OrdinalIgnoreCase);
+                    if (isIgpuController)
+                    {
+                        if (string.IsNullOrEmpty(Identity.IntegratedGpuName))
+                            Identity.IntegratedGpuName = vn;
+                        Identity.IntegratedGpuDriverVersion = drv;
+                    }
+                    else if (string.IsNullOrEmpty(Identity.GpuDriverVersion) && !string.IsNullOrEmpty(drv))
+                    {
+                        Identity.GpuDriverVersion = drv;
+                    }
                 }
             }
         }
@@ -265,16 +374,20 @@ public sealed class HardwareCollector : IDisposable
         try
         {
             using var diskSearcher = new ManagementObjectSearcher("SELECT Model, Size FROM Win32_DiskDrive");
-            foreach (ManagementObject obj in diskSearcher.Get())
+            using var col = diskSearcher.Get();
+            foreach (ManagementObject obj in col)
             {
-                var dm = obj["Model"]?.ToString()?.Trim();
-                if (!string.IsNullOrWhiteSpace(dm))
+                using (obj)
                 {
-                    if (obj["Size"] != null && double.TryParse(obj["Size"].ToString(), NumberStyles.Any, Inv, out double szBytes) && szBytes > 1e9)
-                        Identity.SsdName = string.Create(Inv, $"{dm} ({Math.Round(szBytes / 1_000_000_000.0, 0):F0} GB)");
-                    else
-                        Identity.SsdName = dm;
-                    break;
+                    var dm = obj["Model"]?.ToString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(dm))
+                    {
+                        if (obj["Size"] != null && double.TryParse(obj["Size"].ToString(), NumberStyles.Any, Inv, out double szBytes) && szBytes > 1e9)
+                            Identity.SsdName = string.Create(Inv, $"{dm} ({Math.Round(szBytes / 1_000_000_000.0, 0):F0} GB)");
+                        else
+                            Identity.SsdName = dm;
+                        break;
+                    }
                 }
             }
         }
@@ -293,22 +406,26 @@ public sealed class HardwareCollector : IDisposable
         try
         {
             using var ramSearcher = new ManagementObjectSearcher("SELECT Manufacturer, Capacity, ConfiguredClockSpeed, Speed FROM Win32_PhysicalMemory");
+            using var col = ramSearcher.Get();
             int dimmCount = 0;
             double perDimmGb = 0;
             int mtSpeed = 0;
             string ramVendor = "";
-            foreach (ManagementObject obj in ramSearcher.Get())
+            foreach (ManagementObject obj in col)
             {
-                dimmCount++;
-                if (obj["Capacity"] != null && double.TryParse(obj["Capacity"].ToString(), NumberStyles.Any, Inv, out double capB) && capB > 0)
-                    perDimmGb = Math.Round(capB / (1024.0 * 1024.0 * 1024.0), 0);
-                if (obj["ConfiguredClockSpeed"] != null && int.TryParse(obj["ConfiguredClockSpeed"].ToString(), NumberStyles.Any, Inv, out int cfgSpd) && cfgSpd > mtSpeed)
-                    mtSpeed = cfgSpd;
-                else if (obj["Speed"] != null && int.TryParse(obj["Speed"].ToString(), NumberStyles.Any, Inv, out int spd) && spd > mtSpeed)
-                    mtSpeed = spd;
-                string mfg = (obj["Manufacturer"]?.ToString() ?? "").Trim();
-                if (!string.IsNullOrEmpty(mfg) && string.IsNullOrEmpty(ramVendor))
-                    ramVendor = mfg;
+                using (obj)
+                {
+                    dimmCount++;
+                    if (obj["Capacity"] != null && double.TryParse(obj["Capacity"].ToString(), NumberStyles.Any, Inv, out double capB) && capB > 0)
+                        perDimmGb = Math.Round(capB / (1024.0 * 1024.0 * 1024.0), 0);
+                    if (obj["ConfiguredClockSpeed"] != null && int.TryParse(obj["ConfiguredClockSpeed"].ToString(), NumberStyles.Any, Inv, out int cfgSpd) && cfgSpd > mtSpeed)
+                        mtSpeed = cfgSpd;
+                    else if (obj["Speed"] != null && int.TryParse(obj["Speed"].ToString(), NumberStyles.Any, Inv, out int spd) && spd > mtSpeed)
+                        mtSpeed = spd;
+                    string mfg = (obj["Manufacturer"]?.ToString() ?? "").Trim();
+                    if (!string.IsNullOrEmpty(mfg) && string.IsNullOrEmpty(ramVendor))
+                        ramVendor = mfg;
+                }
             }
             if (dimmCount > 0)
             {
@@ -350,21 +467,29 @@ public sealed class HardwareCollector : IDisposable
         {
             double designMwh = 0, fullMwh = 0;
             using (var bs = new ManagementObjectSearcher(@"root\WMI", "SELECT DesignedCapacity FROM BatteryStaticData"))
+            using (var col = bs.Get())
             {
-                foreach (ManagementObject o in bs.Get())
+                foreach (ManagementObject o in col)
                 {
-                    if (o["DesignedCapacity"] != null)
-                        designMwh = Convert.ToDouble(o["DesignedCapacity"], Inv);
-                    break;
+                    using (o)
+                    {
+                        if (o["DesignedCapacity"] != null)
+                            designMwh = Convert.ToDouble(o["DesignedCapacity"], Inv);
+                        break;
+                    }
                 }
             }
             using (var bf = new ManagementObjectSearcher(@"root\WMI", "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity"))
+            using (var col = bf.Get())
             {
-                foreach (ManagementObject o in bf.Get())
+                foreach (ManagementObject o in col)
                 {
-                    if (o["FullChargedCapacity"] != null)
-                        fullMwh = Convert.ToDouble(o["FullChargedCapacity"], Inv);
-                    break;
+                    using (o)
+                    {
+                        if (o["FullChargedCapacity"] != null)
+                            fullMwh = Convert.ToDouble(o["FullChargedCapacity"], Inv);
+                        break;
+                    }
                 }
             }
             if (designMwh > 1000)
@@ -481,7 +606,7 @@ public sealed class HardwareCollector : IDisposable
 
     private void InitializeLibreHardwareMonitor()
     {
-        bool needUserModeGpu = !_nvml.Read().Available;
+        bool needUserModeGpu = !_nvml.IsAvailable;
         if (!Identity.IsElevatedAdmin && !needUserModeGpu)
         {
             _lhmEnabled = false;
@@ -490,12 +615,13 @@ public sealed class HardwareCollector : IDisposable
 
         try
         {
+            bool skipLhmSuperIo = Identity.IsMsiHardware && FanController.IsHardwareEcConnected;
             _lhmComputer = new Computer
             {
                 IsCpuEnabled = Identity.IsElevatedAdmin,
-                IsMotherboardEnabled = Identity.IsElevatedAdmin,
+                IsMotherboardEnabled = Identity.IsElevatedAdmin && !skipLhmSuperIo,
                 IsStorageEnabled = Identity.IsElevatedAdmin,
-                IsControllerEnabled = Identity.IsElevatedAdmin,
+                IsControllerEnabled = Identity.IsElevatedAdmin && !skipLhmSuperIo,
                 IsGpuEnabled = needUserModeGpu
             };
             _lhmComputer.Open();
@@ -884,8 +1010,9 @@ public sealed class HardwareCollector : IDisposable
             Identity.CpuMaxBoostMhz = s.CpuClockMhz;
         s.CoreLoads = _cachedCoreLoads;
 
-        double lhmCpuTemp = 0, lhmCpuPower = 0, lhmSsdTemp = 0;
+        double lhmCpuPackageTemp = 0, lhmCpuAvgTemp = 0, lhmCpuFallbackTemp = 0, lhmCpuPower = 0, lhmSsdTemp = 0;
         double lhmGpuTemp = 0, lhmGpuLoad = 0, lhmGpuClock = 0, lhmGpuPower = 0, lhmGpuVramUsed = 0;
+        bool hasDiscreteLhmGpu = false;
         var lhmFans = new List<(string Name, int Rpm)>();
         bool lhmThrottling = false;
 
@@ -896,12 +1023,14 @@ public sealed class HardwareCollector : IDisposable
                 foreach (var hw in _lhmComputer.Hardware)
                 {
                     hw.Update();
-                    InspectHardwareNode(hw, ref lhmCpuTemp, ref lhmCpuPower, ref lhmSsdTemp, lhmFans, ref lhmThrottling,
+                    InspectHardwareNode(hw, Identity.HasDiscreteGpu, ref hasDiscreteLhmGpu,
+                        ref lhmCpuPackageTemp, ref lhmCpuAvgTemp, ref lhmCpuFallbackTemp, ref lhmCpuPower, ref lhmSsdTemp, lhmFans, ref lhmThrottling,
                         ref lhmGpuTemp, ref lhmGpuLoad, ref lhmGpuClock, ref lhmGpuPower, ref lhmGpuVramUsed);
                     foreach (var sub in hw.SubHardware)
                     {
                         sub.Update();
-                        InspectHardwareNode(sub, ref lhmCpuTemp, ref lhmCpuPower, ref lhmSsdTemp, lhmFans, ref lhmThrottling,
+                        InspectHardwareNode(sub, Identity.HasDiscreteGpu, ref hasDiscreteLhmGpu,
+                            ref lhmCpuPackageTemp, ref lhmCpuAvgTemp, ref lhmCpuFallbackTemp, ref lhmCpuPower, ref lhmSsdTemp, lhmFans, ref lhmThrottling,
                             ref lhmGpuTemp, ref lhmGpuLoad, ref lhmGpuClock, ref lhmGpuPower, ref lhmGpuVramUsed);
                     }
                 }
@@ -909,6 +1038,11 @@ public sealed class HardwareCollector : IDisposable
             catch { }
         }
 
+        double lhmCpuTemp = lhmCpuPackageTemp > 15
+            ? lhmCpuPackageTemp
+            : (lhmCpuAvgTemp > 15 ? lhmCpuAvgTemp : lhmCpuFallbackTemp);
+
+        double rawCpuTempC;
         if (lhmCpuTemp > 15 && lhmCpuTemp < 115)
         {
             if ((DateTime.UtcNow - _lastAcpiCheckUtc).TotalSeconds >= 10)
@@ -917,7 +1051,7 @@ public sealed class HardwareCollector : IDisposable
                 _cachedAcpiTempC = ReadAcpiThermalZoneTempC();
             }
             s.ChassisTempC = _cachedAcpiTempC;
-            s.CpuTempC = Math.Round(lhmCpuTemp, 1);
+            rawCpuTempC = lhmCpuTemp;
             s.CpuTempSource = "CPU Die / Package";
         }
         else
@@ -926,15 +1060,16 @@ public sealed class HardwareCollector : IDisposable
             double acpiTempC = ReadAcpiThermalZoneTempC();
             _cachedAcpiTempC = acpiTempC;
             s.ChassisTempC = acpiTempC;
-            s.CpuTempC = acpiTempC;
+            rawCpuTempC = acpiTempC;
             s.CpuTempSource = "ACPI ThermalZone";
 
-            if (s.CpuTempC <= 5)
+            if (rawCpuTempC <= 5)
             {
-                s.CpuTempC = Math.Round(38.0 + s.CpuLoadPct * 0.38, 1);
+                rawCpuTempC = 38.0 + s.CpuLoadPct * 0.38;
                 s.CpuTempSource = "Estimated Thermal Model";
             }
         }
+        s.CpuTempC = SmoothCpuTemp(rawCpuTempC);
 
         if (lhmCpuPower > 0.5 && lhmCpuPower < 350)
         {
@@ -980,11 +1115,75 @@ public sealed class HardwareCollector : IDisposable
             s.CpuPowerEstimated = true;
         }
 
-        s.CpuThrottling = lhmThrottling || s.CpuTempC >= 94.0;
+        s.CpuThrottling = lhmThrottling || rawCpuTempC >= 94.0;
 
         var wddmSnap = _cachedWddmSnap;
-        var gpu = _nvml.Read();
-        if (gpu.Available)
+        bool dGpuInD3 = false;
+        NvmlGpuSnapshot gpu;
+        if (Identity.HasHybridDualGpu && _nvml.IsAvailable)
+        {
+            bool dGpuBusy = wddmSnap.DiscreteWddmPct >= 1.0 || wddmSnap.DiscreteDedicatedMemMb >= 256.0;
+            var nowUtc = DateTime.UtcNow;
+            if (dGpuBusy)
+            {
+                _inD3SleepState = false;
+                gpu = _nvml.Read();
+                _lastNvmlPollUtc = nowUtc;
+                _lastNvmlSnap = gpu.Available ? gpu : null;
+            }
+            else if (IsDiscreteGpuInD3())
+            {
+                _lastD3SeenUtc = nowUtc;
+                _inD3SleepState = true;
+                dGpuInD3 = true;
+                gpu = new NvmlGpuSnapshot { Name = _nvml.GpuName };
+            }
+            else if (_inD3SleepState || (_lastD3SeenUtc != DateTime.MinValue && (nowUtc - _lastD3SeenUtc).TotalSeconds < 15.0))
+            {
+                // Ignore brief external D0 pokes (e.g. MSI Center / driver telemetry) while idle in RTD3 sleep.
+                _inD3SleepState = true;
+                dGpuInD3 = true;
+                gpu = new NvmlGpuSnapshot { Name = _nvml.GpuName };
+            }
+            else if (_lastNvmlSnap != null && (nowUtc - _lastNvmlPollUtc).TotalSeconds < 20.0)
+            {
+                gpu = _lastNvmlSnap;
+            }
+            else
+            {
+                gpu = _nvml.Read();
+                _lastNvmlPollUtc = nowUtc;
+                _lastNvmlSnap = gpu.Available ? gpu : null;
+            }
+        }
+        else
+        {
+            gpu = _nvml.Read();
+        }
+
+        if (dGpuInD3)
+        {
+            double iGpuPct = Math.Round(Math.Clamp(wddmSnap.IntegratedWddmPct, 0, 100), 1);
+            Identity.HasDiscreteGpu = true;
+            Identity.HasGpuTempSensor = true;
+            s.GpuTempC = 0;
+            s.DiscreteGpuLoadPct = 0;
+            s.IntegratedGpuLoadPct = iGpuPct;
+            s.IntegratedGpu3DPct = wddmSnap.Integrated3DPct;
+            s.IntegratedGpuVideoPct = wddmSnap.IntegratedVideoPct;
+            s.IntegratedGpuMemMb = wddmSnap.IntegratedMemUsedMb;
+            s.GpuLoadPct = iGpuPct;
+            s.GpuClockMhz = 0;
+            s.GpuMemClockMhz = 0;
+            s.GpuPowerW = 0;
+            s.GpuPowerLimitW = Identity.GpuMaxPowerW;
+            s.GpuVramUsedMb = 0;
+            s.GpuVramTotalMb = Identity.GpuVramTotalMb;
+            s.GpuPState = "D3 Sleep";
+            s.GpuThrottling = false;
+            s.GpuThrottleReason = "Suspended (RTD3)";
+        }
+        else if (gpu.Available)
         {
             Identity.HasDiscreteGpu = true;
             Identity.HasGpuTempSensor = true;
@@ -1157,13 +1356,17 @@ public sealed class HardwareCollector : IDisposable
             }
             else
             {
-                var cpuPick = lhmFans.FirstOrDefault(f => f.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase));
-                var f1 = !string.IsNullOrEmpty(cpuPick.Name) ? cpuPick : lhmFans[0];
-                var gpuPick = lhmFans.FirstOrDefault(f => f.Name != f1.Name &&
-                    (f.Name.Contains("GPU", StringComparison.OrdinalIgnoreCase) || f.Name.Contains("VGA", StringComparison.OrdinalIgnoreCase)));
-                var f2 = !string.IsNullOrEmpty(gpuPick.Name)
-                    ? gpuPick
-                    : lhmFans.First(f => !f.Equals(f1));
+                int f1Idx = lhmFans.FindIndex(f => f.Name.Contains("CPU", StringComparison.OrdinalIgnoreCase));
+                if (f1Idx < 0)
+                    f1Idx = 0;
+                int f2Idx = lhmFans.FindIndex(f =>
+                    f.Name.Contains("GPU", StringComparison.OrdinalIgnoreCase) || f.Name.Contains("VGA", StringComparison.OrdinalIgnoreCase));
+                if (f2Idx < 0 || f2Idx == f1Idx)
+                {
+                    f2Idx = f1Idx == 0 ? 1 : 0;
+                }
+                var f1 = lhmFans[f1Idx];
+                var f2 = lhmFans[f2Idx];
 
                 Identity.Fan1Label = FormatGenericFanLabel(f1.Name, "FAN 1 | CPU");
                 Identity.Fan2Label = FormatGenericFanLabel(f2.Name, Identity.HasDiscreteGpu ? "FAN 2 | GPU" : "FAN 2 | CHASSIS");
@@ -1206,9 +1409,30 @@ public sealed class HardwareCollector : IDisposable
         s.FanNoiseLabel = acousticLbl;
     }
 
+    private double SmoothCpuTemp(double rawTempC)
+    {
+        if (double.IsNaN(rawTempC) || double.IsInfinity(rawTempC))
+            return Math.Round(_smoothedCpuTempC, 1);
+
+        if (_smoothedCpuTempC <= 5.0 || double.IsNaN(_smoothedCpuTempC))
+        {
+            _smoothedCpuTempC = rawTempC;
+        }
+        else
+        {
+            double alpha = rawTempC >= 92.0 ? 0.75 : 0.35;
+            _smoothedCpuTempC = _smoothedCpuTempC * (1.0 - alpha) + rawTempC * alpha;
+        }
+        return Math.Round(_smoothedCpuTempC, 1);
+    }
+
     private static void InspectHardwareNode(
         IHardware hw,
-        ref double cpuTemp,
+        bool preferDiscreteGpu,
+        ref bool hasDiscreteLhmGpu,
+        ref double cpuPackageTemp,
+        ref double cpuAvgTemp,
+        ref double cpuFallbackTemp,
         ref double cpuPower,
         ref double ssdTemp,
         List<(string Name, int Rpm)> lhmFans,
@@ -1219,6 +1443,19 @@ public sealed class HardwareCollector : IDisposable
         ref double gpuPower,
         ref double gpuVramUsed)
     {
+        bool isDiscreteNode = hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd;
+        bool isIntelNode = hw.HardwareType == HardwareType.GpuIntel;
+        if (isDiscreteNode && !hasDiscreteLhmGpu && preferDiscreteGpu)
+        {
+            hasDiscreteLhmGpu = true;
+            gpuTemp = 0;
+            gpuLoad = 0;
+            gpuClock = 0;
+            gpuPower = 0;
+            gpuVramUsed = 0;
+        }
+        bool skipGpuMetrics = isIntelNode && preferDiscreteGpu && hasDiscreteLhmGpu;
+
         foreach (var sensor in hw.Sensors)
         {
             if (sensor.Value == null)
@@ -1229,16 +1466,25 @@ public sealed class HardwareCollector : IDisposable
 
             if (hw.HardwareType == HardwareType.Cpu)
             {
-                if (sensor.SensorType == SensorType.Temperature)
+                if (sensor.SensorType == SensorType.Temperature && v > 5 && v < 115)
                 {
                     if (sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) ||
-                        sensor.Name.Contains("Core Max", StringComparison.OrdinalIgnoreCase) ||
                         sensor.Name.Contains("Tctl", StringComparison.OrdinalIgnoreCase) ||
-                        sensor.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) ||
-                        cpuTemp <= 0)
+                        sensor.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase))
                     {
-                        if (v > cpuTemp && v < 115)
-                            cpuTemp = v;
+                        if (v > cpuPackageTemp)
+                            cpuPackageTemp = v;
+                    }
+                    else if (sensor.Name.Contains("Core Average", StringComparison.OrdinalIgnoreCase) ||
+                             sensor.Name.Contains("Average", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (v > cpuAvgTemp)
+                            cpuAvgTemp = v;
+                    }
+                    else if (cpuFallbackTemp <= 0 || sensor.Name.Contains("Core Max", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (v > cpuFallbackTemp)
+                            cpuFallbackTemp = v;
                     }
                 }
                 else if (sensor.SensorType == SensorType.Power &&
@@ -1255,7 +1501,15 @@ public sealed class HardwareCollector : IDisposable
             }
             else if (hw.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel)
             {
-                if (sensor.SensorType == SensorType.Temperature && (sensor.Name.Contains("Core", StringComparison.OrdinalIgnoreCase) || gpuTemp <= 0))
+                if (sensor.SensorType == SensorType.Fan && v > 50 && v < 9000)
+                {
+                    lhmFans.Add((string.IsNullOrWhiteSpace(sensor.Name) ? "GPU Fan" : sensor.Name.Trim(), (int)Math.Round(v)));
+                }
+                else if (skipGpuMetrics)
+                {
+                    continue;
+                }
+                else if (sensor.SensorType == SensorType.Temperature && (sensor.Name.Contains("Core", StringComparison.OrdinalIgnoreCase) || gpuTemp <= 0))
                 {
                     if (v > 5 && v < 115)
                         gpuTemp = v;
@@ -1279,10 +1533,6 @@ public sealed class HardwareCollector : IDisposable
                 {
                     gpuVramUsed = v;
                 }
-                else if (sensor.SensorType == SensorType.Fan && v > 50 && v < 9000)
-                {
-                    lhmFans.Add((string.IsNullOrWhiteSpace(sensor.Name) ? "GPU Fan" : sensor.Name.Trim(), (int)Math.Round(v)));
-                }
             }
             else if (hw.HardwareType == HardwareType.Storage && sensor.SensorType == SensorType.Temperature)
             {
@@ -1305,21 +1555,25 @@ public sealed class HardwareCollector : IDisposable
                 @"root\CIMV2",
                 "SELECT HighPrecisionTemperature, Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation");
             double maxC = 0;
-            foreach (ManagementObject obj in searcher.Get())
+            using var col = searcher.Get();
+            foreach (ManagementObject obj in col)
             {
-                if (obj["HighPrecisionTemperature"] != null &&
-                    double.TryParse(obj["HighPrecisionTemperature"].ToString(), NumberStyles.Any, Inv, out double hp) && hp > 2732)
+                using (obj)
                 {
-                    double c = (hp / 10.0) - 273.15;
-                    if (c > maxC && c < 118)
-                        maxC = c;
-                }
-                else if (obj["Temperature"] != null &&
-                         double.TryParse(obj["Temperature"].ToString(), NumberStyles.Any, Inv, out double k) && k > 273)
-                {
-                    double c = k - 273.15;
-                    if (c > maxC && c < 118)
-                        maxC = c;
+                    if (obj["HighPrecisionTemperature"] != null &&
+                        double.TryParse(obj["HighPrecisionTemperature"].ToString(), NumberStyles.Any, Inv, out double hp) && hp > 2732)
+                    {
+                        double c = (hp / 10.0) - 273.15;
+                        if (c > maxC && c < 118)
+                            maxC = c;
+                    }
+                    else if (obj["Temperature"] != null &&
+                             double.TryParse(obj["Temperature"].ToString(), NumberStyles.Any, Inv, out double k) && k > 273)
+                    {
+                        double c = k - 273.15;
+                        if (c > maxC && c < 118)
+                            maxC = c;
+                    }
                 }
             }
             if (maxC > 10)
@@ -1337,23 +1591,36 @@ public sealed class HardwareCollector : IDisposable
             try
             {
                 using var batSearcher = new ManagementObjectSearcher(@"root\WMI", "SELECT PowerOnline, ChargeRate, DischargeRate FROM BatteryStatus");
-                foreach (ManagementObject obj in batSearcher.Get())
+                using var batCol = batSearcher.Get();
+                foreach (ManagementObject obj in batCol)
                 {
-                    _cachedAcOnline = obj["PowerOnline"] is bool b && b;
-                    double chg = obj["ChargeRate"] != null ? Convert.ToDouble(obj["ChargeRate"], Inv) : 0;
-                    double dis = obj["DischargeRate"] != null ? Convert.ToDouble(obj["DischargeRate"], Inv) : 0;
-                    _cachedBatteryRateW = Math.Round((chg > 0 ? chg : -dis) / 1000.0, 2);
-                    break;
+                    using (obj)
+                    {
+                        _cachedAcOnline = obj["PowerOnline"] is bool b && b;
+                        double chg = obj["ChargeRate"] != null ? Convert.ToDouble(obj["ChargeRate"], Inv) : 0;
+                        double dis = obj["DischargeRate"] != null ? Convert.ToDouble(obj["DischargeRate"], Inv) : 0;
+                        // Filter ACPI 0xFFFFFFFF unknown sentinel values and bogus >500W readings.
+                        if (chg >= 0x80000000 || chg < 0 || chg > 500_000)
+                            chg = 0;
+                        if (dis >= 0x80000000 || dis < 0 || dis > 500_000)
+                            dis = 0;
+                        _cachedBatteryRateW = Math.Round((chg > 0 ? chg : -dis) / 1000.0, 2);
+                        break;
+                    }
                 }
 
                 using var pctSearcher = new ManagementObjectSearcher("SELECT EstimatedChargeRemaining FROM Win32_Battery");
-                foreach (ManagementObject obj in pctSearcher.Get())
+                using var pctCol = pctSearcher.Get();
+                foreach (ManagementObject obj in pctCol)
                 {
-                    if (obj["EstimatedChargeRemaining"] != null)
+                    using (obj)
                     {
-                        _cachedBatteryPct = Convert.ToDouble(obj["EstimatedChargeRemaining"], Inv);
+                        if (obj["EstimatedChargeRemaining"] != null)
+                        {
+                            _cachedBatteryPct = Convert.ToDouble(obj["EstimatedChargeRemaining"], Inv);
+                        }
+                        break;
                     }
-                    break;
                 }
             }
             catch { }
@@ -1370,12 +1637,16 @@ public sealed class HardwareCollector : IDisposable
             using var storageSearcher = new ManagementObjectSearcher(
                 @"root\Microsoft\Windows\Storage",
                 "SELECT Temperature FROM MSFT_StorageReliabilityCounter");
-            foreach (ManagementObject obj in storageSearcher.Get())
+            using var storageCol = storageSearcher.Get();
+            foreach (ManagementObject obj in storageCol)
             {
-                if (obj["Temperature"] != null && double.TryParse(obj["Temperature"].ToString(), NumberStyles.Any, Inv, out double st) && st > 5 && st < 110)
+                using (obj)
                 {
-                    _cachedSsdTempC = st;
-                    break;
+                    if (obj["Temperature"] != null && double.TryParse(obj["Temperature"].ToString(), NumberStyles.Any, Inv, out double st) && st > 5 && st < 110)
+                    {
+                        _cachedSsdTempC = st;
+                        break;
+                    }
                 }
             }
         }
@@ -1479,7 +1750,8 @@ public sealed class HardwareCollector : IDisposable
             Push("cpu_clock", s.CpuClockMhz);
             Push("cpu_power", s.CpuPowerW);
 
-            Push("gpu_temp", s.GpuTempC);
+            if (s.GpuTempC > 1)
+                Push("gpu_temp", s.GpuTempC);
             Push("gpu_load", s.GpuLoadPct);
             Push("dgpu_load", s.DiscreteGpuLoadPct);
             Push("igpu_load", s.IntegratedGpuLoadPct);
@@ -1602,11 +1874,26 @@ public sealed class HardwareCollector : IDisposable
                 : Identity.HasIntegratedGpu
                     ? $"Graphics Subsystem - {Identity.IntegratedGpuName}"
                     : "Graphics Subsystem";
+            bool isGpuD3 = Identity.HasDiscreteGpu && string.Equals(s.GpuPState, "D3 Sleep", StringComparison.OrdinalIgnoreCase);
             if (Identity.HasGpuTempSensor && s.GpuTempC > 0)
             {
                 list.Add(Make(gpuCat, "gpu_temp", Identity.HasDiscreteGpu ? "Discrete GPU Temperature" : "GPU Core Temperature", s.GpuTempC, "°C", 1,
                     s.GpuTempC >= 85 ? "hot" : s.GpuTempC >= 78 ? "warm" : "optimal", _nvml.IsAvailable ? "NVIDIA NVML" : "Hardware Sensor",
                     string.Create(Inv, $"{s.GpuTempC:F1} °C (Limit {Identity.GpuThermalLimitC:F0}°C / Slowdown {Identity.GpuSlowdownTempC:F0}°C)")));
+            }
+            else if (isGpuD3)
+            {
+                list.Add(new SensorDetailItem
+                {
+                    Category = gpuCat,
+                    Id = "gpu_temp",
+                    Name = "Discrete GPU Temperature",
+                    Unit = "",
+                    Decimals = 0,
+                    Status = "info",
+                    Source = "Optimus RTD3",
+                    DisplayText = "D3 Sleep (Powered Off)"
+                });
             }
             if (Identity.GpuCount > 0)
             {
@@ -1617,6 +1904,19 @@ public sealed class HardwareCollector : IDisposable
             {
                 list.Add(Make(gpuCat, "dgpu_load", $"Discrete GPU Core Load ({Identity.GpuName})", s.DiscreteGpuLoadPct, "%", 1,
                     s.DiscreteGpuLoadPct >= 95 ? "warm" : "optimal", _nvml.IsAvailable ? "NVML + WDDM dGPU" : "WDDM dGPU"));
+                list.Add(new SensorDetailItem
+                {
+                    Category = gpuCat,
+                    Id = "gpu_pstate",
+                    Name = "GPU Power State",
+                    Unit = "",
+                    Decimals = 0,
+                    Status = isGpuD3 ? "info" : "optimal",
+                    Source = isGpuD3 ? "Optimus RTD3" : (_nvml.IsAvailable ? "NVIDIA NVML" : "WDDM"),
+                    DisplayText = isGpuD3
+                        ? "D3 Sleep (Suspended — 0W)"
+                        : (string.IsNullOrWhiteSpace(s.GpuPState) ? "Active" : s.GpuPState)
+                });
                 if (_nvml.IsAvailable)
                     list.Add(Make(gpuCat, "gpu_mem_ctrl", "GPU Memory Controller", s.GpuMemCtrlPct, "%", 1, "optimal", "NVIDIA NVML"));
                 if (s.GpuPowerW > 0 || _nvml.IsAvailable)

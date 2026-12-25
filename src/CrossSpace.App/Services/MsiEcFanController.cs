@@ -14,6 +14,7 @@ public sealed class MsiEcFanController : IDisposable
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private readonly object _ecLock = new();
     private ManagementObject? _msiAcpi;
+    private ManagementClass? _package32Class;
     private bool _ecAvailable;
     private readonly bool _isAdmin;
     private bool _msiProbeEnabled;
@@ -115,7 +116,35 @@ public sealed class MsiEcFanController : IDisposable
         {
             try
             {
-                _msiAcpi = new ManagementObject(@"root\WMI", @"MSI_ACPI.InstanceName='ACPI\PNP0C14\0_0'", null);
+                _msiAcpi?.Dispose();
+                _msiAcpi = null;
+                _package32Class?.Dispose();
+                _package32Class = null;
+
+                try
+                {
+                    using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM MSI_ACPI");
+                    using var col = searcher.Get();
+                    foreach (ManagementObject obj in col)
+                    {
+                        if (_msiAcpi == null)
+                        {
+                            _msiAcpi = obj;
+                        }
+                        else
+                        {
+                            obj.Dispose();
+                        }
+                    }
+                }
+                catch { }
+
+                if (_msiAcpi == null)
+                {
+                    _msiAcpi = new ManagementObject(@"root\WMI", @"MSI_ACPI.InstanceName='ACPI\PNP0C14\0_0'", null);
+                }
+
+                _package32Class = new ManagementClass(@"root\WMI", "Package_32", null);
                 var test = WmiGet("Get_Fan", 0);
                 _ecAvailable = test != null && test.Length >= 4;
                 if (_ecAvailable)
@@ -124,9 +153,20 @@ public sealed class MsiEcFanController : IDisposable
                     if (ap0 is { Length: >= 3 })
                         _lastEcShiftByte = ap0[2];
                 }
+                else
+                {
+                    _msiAcpi?.Dispose();
+                    _msiAcpi = null;
+                    _package32Class?.Dispose();
+                    _package32Class = null;
+                }
             }
             catch
             {
+                _msiAcpi?.Dispose();
+                _msiAcpi = null;
+                _package32Class?.Dispose();
+                _package32Class = null;
                 _ecAvailable = false;
             }
         }
@@ -566,18 +606,18 @@ public sealed class MsiEcFanController : IDisposable
 
     private byte[]? WmiGet(string methodName, byte paramByte)
     {
-        if (_msiAcpi == null)
+        if (_msiAcpi == null || _package32Class == null)
             return null;
         using var inParams = _msiAcpi.GetMethodParameters(methodName);
-        using var pkgClass = new ManagementClass(@"root\WMI", "Package_32", null);
-        using var pkg = pkgClass.CreateInstance();
+        using var pkg = _package32Class.CreateInstance();
         var buf = new byte[32];
         buf[0] = paramByte;
         pkg["Bytes"] = buf;
         inParams["Data"] = pkg;
 
         using var outParams = _msiAcpi.InvokeMethod(methodName, inParams, null);
-        if (outParams?["Data"] is ManagementBaseObject dataObj && dataObj["Bytes"] is byte[] raw && raw.Length >= 2)
+        using var dataObj = outParams?["Data"] as ManagementBaseObject;
+        if (dataObj != null && dataObj["Bytes"] is byte[] raw && raw.Length >= 2)
         {
             if (raw[0] == 0)
                 return null;
@@ -590,11 +630,10 @@ public sealed class MsiEcFanController : IDisposable
 
     private void WmiSet(string methodName, byte paramByte, byte[] payload)
     {
-        if (_msiAcpi == null)
+        if (_msiAcpi == null || _package32Class == null)
             return;
         using var inParams = _msiAcpi.GetMethodParameters(methodName);
-        using var pkgClass = new ManagementClass(@"root\WMI", "Package_32", null);
-        using var pkg = pkgClass.CreateInstance();
+        using var pkg = _package32Class.CreateInstance();
         var buf = new byte[32];
         buf[0] = paramByte;
         for (int i = 0; i < payload.Length && (i + 1) < buf.Length; i++)
@@ -615,7 +654,7 @@ public sealed class MsiEcFanController : IDisposable
         {
             1 => 0xC0,
             2 => 0xC1,
-            3 => 0xC1,
+            3 => 0xC2,
             4 => 0xC4,
             5 => 0xC0,
             _ => 0xC1
@@ -642,6 +681,8 @@ public sealed class MsiEcFanController : IDisposable
         {
             _msiAcpi?.Dispose();
             _msiAcpi = null;
+            _package32Class?.Dispose();
+            _package32Class = null;
         }
     }
 }

@@ -69,10 +69,10 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [Registry]
 ; Optional per-user startup entry (unchecked by default during installation; launches with --minimized)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CrossSpace"; ValueData: """{app}\{#MyAppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: startupicon
+Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CrossSpace"; ValueData: """{app}\{#MyAppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: startupicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 function IsWebView2Installed(): Boolean;
@@ -97,16 +97,60 @@ begin
   end;
 end;
 
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExePath: string;
+  ResultCode: Integer;
+begin
+  Result := '';
+  ExePath := ExpandConstant('{app}\{#MyAppExeName}');
+  if FileExists(ExePath) then
+  begin
+    Exec(ExePath, '--stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(800);
+  end;
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  ExePath: string;
+  ResultCode: Integer;
+begin
+  Result := True;
+  ExePath := ExpandConstant('{app}\{#MyAppExeName}');
+  if FileExists(ExePath) then
+  begin
+    Exec(ExePath, '--stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(800);
+  end;
+end;
+
+procedure RemoveScheduledTaskBestEffort(TaskName: string; SchtasksPath: string);
+var
+  QueryCode: Integer;
+  DeleteCode: Integer;
+begin
+  if not Exec(SchtasksPath, '/Query /TN "' + TaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, QueryCode) or (QueryCode <> 0) then
+    Exit;
+
+  Exec(SchtasksPath, '/Delete /TN "' + TaskName + '" /F', '', SW_HIDE, ewWaitUntilTerminated, DeleteCode);
+  if (DeleteCode <> 0) and (not UninstallSilent()) then
+  begin
+    ShellExec('runas', SchtasksPath, '/Delete /TN "' + TaskName + '" /F', '', SW_HIDE, ewWaitUntilTerminated, DeleteCode);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   UserDataDir: string;
-  ResultCode: Integer;
+  SchtasksPath: string;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CrossSpace');
-    Exec('schtasks.exe', '/Delete /TN "CrossSpace_Autostart" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Exec('schtasks.exe', '/Delete /TN "CrossSpace_Launcher" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    SchtasksPath := ExpandConstant('{sys}\schtasks.exe');
+    RemoveScheduledTaskBestEffort('CrossSpace_Autostart', SchtasksPath);
+    RemoveScheduledTaskBestEffort('CrossSpace_Launcher', SchtasksPath);
 
     UserDataDir := ExpandConstant('{localappdata}\CrossSpace');
     if DirExists(UserDataDir) and (not UninstallSilent()) then

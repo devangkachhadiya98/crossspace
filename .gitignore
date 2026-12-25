@@ -17,8 +17,10 @@ coverage/
 *.db-wal
 *.db-shm
 webview2_cache/
-data/
+/data/
 portable-data/
-logs/
-exports/
+portable.flag
+/logs/
+/exports/
+*.cobertura.xml
 *.log

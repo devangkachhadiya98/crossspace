@@ -48,4 +48,27 @@ public sealed class FanCurveMathTests
         Assert.True(dualHigh > dualSame);
         Assert.False(string.IsNullOrWhiteSpace(labelHigh));
     }
+
+    [Fact]
+    public void ReportsQuietFloorForSpinningLowRpmFansAndGuardsBadBaseline()
+    {
+        var (lowDba, lowLabel) = FanCurveMath.EstimateAcousticDba(550, 0);
+        Assert.Equal(19.5, lowDba);
+        Assert.Equal("Whisper Quiet", lowLabel);
+
+        var (badBaseDba, badBaseLabel) = FanCurveMath.EstimateAcousticDba(1800, 0, baselineRpm: 0);
+        Assert.Equal(21.0, badBaseDba);
+        Assert.Equal("Whisper Quiet", badBaseLabel);
+    }
+
+    [Fact]
+    public void HandlesNonFiniteTempAndTiedCurveKnotsCleanly()
+    {
+        int[] temps = { 60, 60, 70, 70, 85, 100 };
+        int[] duties = { 40, 50, 50, 90, 95, 100 };
+
+        Assert.Equal(50, FanCurveMath.InterpolateDutyPercent(double.NaN, temps, duties));
+        Assert.Equal(50, FanCurveMath.InterpolateDutyPercent(double.PositiveInfinity, temps, duties));
+        Assert.Equal(90, FanCurveMath.InterpolateDutyPercent(70.0, temps, duties));
+    }
 }

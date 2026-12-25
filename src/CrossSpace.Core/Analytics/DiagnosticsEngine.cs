@@ -16,6 +16,23 @@ public sealed class DiagnosticsEngine
     private readonly Func<HardwareIdentity> _getIdentity;
     private readonly Func<TelemetrySample?> _getLatestSample;
 
+    private sealed class PlanBucketAccumulator
+    {
+        public long Count;
+        public double SumCpuT;
+        public double MinCpuT = double.MaxValue;
+        public double MaxCpuT = double.MinValue;
+        public double IdleCpuSum;
+        public long IdleCount;
+        public double LoadCpuSum;
+        public long LoadCount;
+        public double GpuSum;
+        public long GpuCount;
+        public double MaxGpuT;
+        public double SumClk;
+        public long ThrottleCount;
+    }
+
     public DiagnosticsEngine(
         TelemetryDatabase db,
         Func<HardwareIdentity> getIdentity,
@@ -37,15 +54,14 @@ public sealed class DiagnosticsEngine
         };
 
         using var conn = _db.OpenReadConnection();
+        using var tx = conn.BeginTransaction();
 
-        var benchWindows = report.Benchmarks
-            .Select(b => (
-                Start: b.StartTs > 0 ? b.StartTs - 5_000L : b.Ts - (b.DurationSec + 10) * 1000L,
-                End: b.Ts + 15_000L))
-            .ToList();
+        var benchWindows = LoadMergedBenchmarkWindows(conn, tx);
+        long normalCnt = 0;
 
         using (var cmd = conn.CreateCommand())
         {
+            cmd.Transaction = tx;
             cmd.CommandText = @"
                 SELECT ts, cpu_temp, cpu_load, cpu_clock, cpu_power, cpu_throttle,
                        gpu_temp, gpu_load, gpu_power, gpu_throttle, win_plan, msi_plan
@@ -53,22 +69,25 @@ public sealed class DiagnosticsEngine
                 ORDER BY ts ASC;";
 
             long cnt = 0, firstTs = 0, lastTs = 0;
-            long normalCnt = 0, c85 = 0, c92 = 0, g80 = 0, cThrot = 0, gThrot = 0;
+            long c85 = 0, c92 = 0, g80 = 0, cThrot = 0, gThrot = 0;
+            double normalCpuSum = 0;
+            double minNormalCpu = double.MaxValue;
             double idleCpuSum = 0;
-            int idleCpuN = 0;
+            long idleCpuN = 0;
             double loadCpuSum = 0;
-            int loadCpuN = 0;
+            long loadCpuN = 0;
             double idleGpuSum = 0;
-            int idleGpuN = 0;
+            long idleGpuN = 0;
             double loadClkSum = 0;
-            int loadClkN = 0;
+            long loadClkN = 0;
             double cpuCwSum = 0;
-            int cpuCwN = 0;
+            long cpuCwN = 0;
             double gpuCwSum = 0;
-            int gpuCwN = 0;
+            long gpuCwN = 0;
 
             long lastHeavyLoadTs = 0;
-            var planBuckets = new Dictionary<(string Win, string Msi), List<(double CpuT, double GpuT, double CpuLd, double GpuLd, double Clk, bool Throt, bool SteadyIdle)>>();
+            int benchIdx = 0;
+            var planBuckets = new Dictionary<(string Win, string Msi), PlanBucketAccumulator>();
 
             using var r = cmd.ExecuteReader();
             while (r.Read())
@@ -91,63 +110,99 @@ public sealed class DiagnosticsEngine
                 lastTs = ts;
                 cnt++;
 
-                bool inSyntheticBench = benchWindows.Any(w => ts >= w.Start && ts <= w.End);
+                while (benchIdx < benchWindows.Count && benchWindows[benchIdx].End < ts)
+                {
+                    benchIdx++;
+                }
+                bool inSyntheticBench = benchIdx < benchWindows.Count && ts >= benchWindows[benchIdx].Start;
+
                 bool isActiveLoad = cl >= 24.0 || gl >= 20.0 || cp >= 28.0;
                 if (isActiveLoad)
                     lastHeavyLoadTs = ts;
 
                 bool isSteadyIdle = !isActiveLoad && cl < 16.0 && gl < 12.0 && (ts - lastHeavyLoadTs > 20_000L);
 
-                if (!inSyntheticBench)
+                if (inSyntheticBench)
                 {
-                    normalCnt++;
-                    if (ct >= 85)
-                        c85++;
-                    if (ct >= 92)
-                        c92++;
-                    if (gt >= 80)
-                        g80++;
-                    if (cth)
-                        cThrot++;
-                    if (gth)
-                        gThrot++;
+                    continue;
+                }
 
-                    if (isSteadyIdle)
-                    {
-                        idleCpuSum += ct;
-                        idleCpuN++;
-                    }
-                    if (isActiveLoad)
-                    {
-                        loadCpuSum += ct;
-                        loadCpuN++;
-                        loadClkSum += cc;
-                        loadClkN++;
-                    }
-                    if (gl < 12.0 && gt > 10)
-                    {
-                        idleGpuSum += gt;
-                        idleGpuN++;
-                    }
-                    if (cp > 8.0)
-                    {
-                        cpuCwSum += ct / cp;
-                        cpuCwN++;
-                    }
-                    if (gp > 12.0 && gt > 10)
-                    {
-                        gpuCwSum += gt / gp;
-                        gpuCwN++;
-                    }
+                normalCnt++;
+                normalCpuSum += ct;
+                if (ct < minNormalCpu)
+                    minNormalCpu = ct;
+
+                if (ct >= 85)
+                    c85++;
+                if (ct >= 92)
+                    c92++;
+                if (gt >= 80)
+                    g80++;
+                if (cth)
+                    cThrot++;
+                if (gth)
+                    gThrot++;
+
+                if (isSteadyIdle)
+                {
+                    idleCpuSum += ct;
+                    idleCpuN++;
+                }
+                if (isActiveLoad)
+                {
+                    loadCpuSum += ct;
+                    loadCpuN++;
+                    loadClkSum += cc;
+                    loadClkN++;
+                }
+                if (gl < 12.0 && gt > 10)
+                {
+                    idleGpuSum += gt;
+                    idleGpuN++;
+                }
+                if (cp > 8.0)
+                {
+                    cpuCwSum += ct / cp;
+                    cpuCwN++;
+                }
+                if (gp > 12.0 && gt > 10)
+                {
+                    gpuCwSum += gt / gp;
+                    gpuCwN++;
                 }
 
                 var key = (wp, mp);
-                if (!planBuckets.TryGetValue(key, out var bList))
+                if (!planBuckets.TryGetValue(key, out var acc))
                 {
-                    bList = new();
-                    planBuckets[key] = bList;
+                    acc = new PlanBucketAccumulator();
+                    planBuckets[key] = acc;
                 }
-                bList.Add((ct, gt, cl, gl, cc, cth && !inSyntheticBench, isSteadyIdle));
+                acc.Count++;
+                acc.SumCpuT += ct;
+                if (ct < acc.MinCpuT)
+                    acc.MinCpuT = ct;
+                if (ct > acc.MaxCpuT)
+                    acc.MaxCpuT = ct;
+                if (isSteadyIdle)
+                {
+                    acc.IdleCpuSum += ct;
+                    acc.IdleCount++;
+                }
+                if (isActiveLoad)
+                {
+                    acc.LoadCpuSum += ct;
+                    acc.LoadCount++;
+                }
+                if (gt > 10)
+                {
+                    acc.GpuSum += gt;
+                    acc.GpuCount++;
+                }
+                if (gt > acc.MaxGpuT)
+                    acc.MaxGpuT = gt;
+                acc.SumClk += cc;
+                if (cth || gth)
+                    acc.ThrottleCount++;
             }
 
             report.TotalSamples = cnt;
@@ -158,35 +213,40 @@ public sealed class DiagnosticsEngine
                 report.TotalTrackedHours = Math.Round((lastTs - firstTs) / 3_600_000.0, 2);
             }
 
-            long denom = Math.Max(1, normalCnt);
-            report.CpuTimeOver85Pct = Math.Round(c85 * 100.0 / denom, 2);
-            report.CpuTimeOver92Pct = Math.Round(c92 * 100.0 / denom, 2);
-            report.GpuTimeOver80Pct = Math.Round(g80 * 100.0 / denom, 2);
-            report.CpuThrottleTimePct = Math.Round(cThrot * 100.0 / denom, 2);
-            report.GpuThrottleTimePct = Math.Round(gThrot * 100.0 / denom, 2);
+            if (normalCnt == 0)
+            {
+                report.IdleCpuBaselineC = 0;
+                report.LoadCpuBaselineC = 0;
+                report.IdleGpuBaselineC = 0;
+                report.SustainedLoadClockGhz = 0;
+                report.AvgCpuCPerWatt = 0;
+                report.AvgGpuCPerWatt = 0;
+            }
+            else
+            {
+                report.CpuTimeOver85Pct = Math.Round(c85 * 100.0 / normalCnt, 2);
+                report.CpuTimeOver92Pct = Math.Round(c92 * 100.0 / normalCnt, 2);
+                report.GpuTimeOver80Pct = Math.Round(g80 * 100.0 / normalCnt, 2);
+                report.CpuThrottleTimePct = Math.Round(cThrot * 100.0 / normalCnt, 2);
+                report.GpuThrottleTimePct = Math.Round(gThrot * 100.0 / normalCnt, 2);
 
-            var cur = _getLatestSample();
-            double allAvgCpu = cnt > 0 ? planBuckets.Values.SelectMany(x => x).Average(x => x.CpuT) : (cur?.CpuTempC ?? 60);
-            double minNormalCpu = cnt > 0 ? planBuckets.Values.SelectMany(x => x).Min(x => x.CpuT) : (cur?.CpuTempC ?? 55);
+                double allAvgCpu = normalCpuSum / normalCnt;
+                report.IdleCpuBaselineC = Math.Round(idleCpuN >= 3 ? idleCpuSum / idleCpuN : Math.Min(allAvgCpu, minNormalCpu + 3.0), 1);
+                report.LoadCpuBaselineC = Math.Round(loadCpuN >= 3 ? Math.Max(report.IdleCpuBaselineC, loadCpuSum / loadCpuN) : Math.Max(report.IdleCpuBaselineC, allAvgCpu), 1);
+                report.IdleGpuBaselineC = Math.Round(idleGpuN > 0 ? idleGpuSum / idleGpuN : 0, 1);
+                report.SustainedLoadClockGhz = Math.Round((loadClkN > 0 ? loadClkSum / loadClkN : 0) / 1000.0, 2);
+                report.AvgCpuCPerWatt = Math.Round(cpuCwN > 0 ? cpuCwSum / cpuCwN : 0, 2);
+                report.AvgGpuCPerWatt = Math.Round(gpuCwN > 0 ? gpuCwSum / gpuCwN : 0, 2);
+            }
 
-            report.IdleCpuBaselineC = Math.Round(idleCpuN >= 3 ? idleCpuSum / idleCpuN : Math.Min(allAvgCpu, minNormalCpu + 3.0), 1);
-            report.LoadCpuBaselineC = Math.Round(loadCpuN >= 3 ? Math.Max(report.IdleCpuBaselineC, loadCpuSum / loadCpuN) : Math.Max(report.IdleCpuBaselineC, allAvgCpu), 1);
-            report.IdleGpuBaselineC = Math.Round(idleGpuN > 0 ? idleGpuSum / idleGpuN : (cur?.GpuTempC ?? 50), 1);
-            report.SustainedLoadClockGhz = Math.Round((loadClkN > 0 ? loadClkSum / loadClkN : (cur?.CpuClockMhz ?? 3200)) / 1000.0, 2);
-            report.AvgCpuCPerWatt = Math.Round(cpuCwN > 0 ? cpuCwSum / cpuCwN : 0, 2);
-            report.AvgGpuCPerWatt = Math.Round(gpuCwN > 0 ? gpuCwSum / gpuCwN : 0, 2);
-
-            double secPerSample = Math.Max(1.0, samplingIntervalMs / 1000.0);
+            double secPerSample = Math.Max(0.5, samplingIntervalMs / 1000.0);
             foreach (var kv in planBuckets.OrderByDescending(k => k.Value.Count))
             {
-                var rows = kv.Value;
-                var idlePts = rows.Where(x => x.SteadyIdle).ToList();
-                var loadPts = rows.Where(x => x.CpuLd >= 24.0 || x.GpuLd >= 20.0).ToList();
-
-                double pMin = rows.Min(x => x.CpuT);
-                double pAvg = rows.Average(x => x.CpuT);
-                double pIdle = idlePts.Count >= 2 ? idlePts.Average(x => x.CpuT) : Math.Min(pAvg, pMin + 2.5);
-                double pLoad = loadPts.Count >= 2 ? loadPts.Average(x => x.CpuT) : Math.Max(pIdle, pAvg);
+                var acc = kv.Value;
+                double pAvg = acc.SumCpuT / acc.Count;
+                double pMin = acc.MinCpuT;
+                double pIdle = acc.IdleCount >= 2 ? acc.IdleCpuSum / acc.IdleCount : Math.Min(pAvg, pMin + 2.5);
+                double pLoad = acc.LoadCount >= 2 ? acc.LoadCpuSum / acc.LoadCount : Math.Max(pIdle, pAvg);
                 if (pIdle > pLoad)
                     pIdle = Math.Min(pLoad, pMin + 2.0);
 
@@ -194,25 +254,70 @@ public sealed class DiagnosticsEngine
                 {
                     WinPlan = kv.Key.Win,
                     MsiPlan = kv.Key.Msi,
-                    SampleCount = rows.Count,
-                    DurationMinutes = Math.Round((rows.Count * secPerSample) / 60.0, 1),
+                    SampleCount = acc.Count,
+                    DurationMinutes = Math.Round((acc.Count * secPerSample) / 60.0, 1),
                     AvgIdleCpuC = Math.Round(pIdle, 1),
                     AvgLoadCpuC = Math.Round(pLoad, 1),
-                    MaxCpuC = Math.Round(rows.Max(x => x.CpuT), 1),
-                    AvgGpuC = Math.Round(rows.Average(x => x.GpuT), 1),
-                    MaxGpuC = Math.Round(rows.Max(x => x.GpuT), 1),
-                    AvgClockMhz = Math.Round(rows.Average(x => x.Clk), 0),
-                    ThrottlePct = Math.Round(rows.Count(x => x.Throt) * 100.0 / rows.Count, 2)
+                    MaxCpuC = Math.Round(acc.MaxCpuT, 1),
+                    AvgGpuC = Math.Round(acc.GpuCount > 0 ? acc.GpuSum / acc.GpuCount : 0, 1),
+                    MaxGpuC = Math.Round(acc.MaxGpuT, 1),
+                    AvgClockMhz = Math.Round(acc.SumClk / acc.Count, 0),
+                    ThrottlePct = Math.Round(acc.ThrottleCount * 100.0 / acc.Count, 2)
                 });
             }
         }
 
-        ComputeDriftAnalysis(conn, report);
-        ComputeScoreAndFindings(report);
+        ComputeDriftAnalysis(conn, tx, benchWindows, report);
+        ComputeScoreAndFindings(report, normalCnt);
         return report;
     }
 
-    private static void ComputeDriftAnalysis(SqliteConnection conn, DiagnosticsReport report)
+    private static List<(long Start, long End)> LoadMergedBenchmarkWindows(SqliteConnection conn, SqliteTransaction tx)
+    {
+        var raw = new List<(long Start, long End)>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = "SELECT start_ts, ts, duration_sec FROM benchmarks;";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                long startTs = r.IsDBNull(0) ? 0 : r.GetInt64(0);
+                long endTs = r.IsDBNull(1) ? 0 : r.GetInt64(1);
+                int durSec = r.IsDBNull(2) ? 0 : Math.Max(0, r.GetInt32(2));
+                if (endTs <= 0)
+                    continue;
+                long start = startTs > 0 ? startTs - 5_000L : endTs - (durSec + 20) * 1000L;
+                long end = endTs + 15_000L;
+                raw.Add((start, end));
+            }
+        }
+
+        if (raw.Count <= 1)
+            return raw;
+
+        raw.Sort((a, b) => a.Start.CompareTo(b.Start));
+        var merged = new List<(long Start, long End)>(raw.Count) { raw[0] };
+        for (int i = 1; i < raw.Count; i++)
+        {
+            var prev = merged[^1];
+            if (raw[i].Start <= prev.End)
+            {
+                merged[^1] = (prev.Start, Math.Max(prev.End, raw[i].End));
+            }
+            else
+            {
+                merged.Add(raw[i]);
+            }
+        }
+        return merged;
+    }
+
+    private static void ComputeDriftAnalysis(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        List<(long Start, long End)> benchWindows,
+        DiagnosticsReport report)
     {
         var drift = new DriftComparison();
         long spanMs = report.LastSampleTs - report.FirstSampleTs;
@@ -227,30 +332,48 @@ public sealed class DiagnosticsEngine
             return;
         }
 
-        drift.HasEnoughSpan = true;
         long earlyEnd = report.FirstSampleTs + (long)(spanMs * 0.30);
         long recentStart = report.LastSampleTs - (long)(spanMs * 0.30);
 
         drift.EarlyWindowLabel = $"{FormatLocalShort(report.FirstSampleTs)} -> {FormatLocalShort(earlyEnd)}";
         drift.RecentWindowLabel = $"{FormatLocalShort(recentStart)} -> {FormatLocalShort(report.LastSampleTs)}";
 
-        var (eCpu, eGpu, eCw) = QueryWindowAverages(conn, report.FirstSampleTs, earlyEnd);
-        var (rCpu, rGpu, rCw) = QueryWindowAverages(conn, recentStart, report.LastSampleTs);
+        var early = QueryWindowAveragesFiltered(conn, tx, benchWindows, report.FirstSampleTs, earlyEnd);
+        var recent = QueryWindowAveragesFiltered(conn, tx, benchWindows, recentStart, report.LastSampleTs);
 
-        drift.EarlyOverallCpuC = Math.Round(eCpu, 1);
-        drift.RecentOverallCpuC = Math.Round(rCpu, 1);
-        drift.CpuDeltaC = Math.Round(rCpu - eCpu, 1);
-
-        drift.EarlyOverallGpuC = Math.Round(eGpu, 1);
-        drift.RecentOverallGpuC = Math.Round(rGpu, 1);
-        drift.GpuDeltaC = Math.Round(rGpu - eGpu, 1);
-
-        drift.EarlyCPerWatt = Math.Round(eCw, 2);
-        drift.RecentCPerWatt = Math.Round(rCw, 2);
-
-        if (drift.CpuDeltaC >= 4.5 && drift.RecentCPerWatt > drift.EarlyCPerWatt + 0.25)
+        if (early.Count < 5 || recent.Count < 5)
         {
-            drift.Verdict = string.Create(Inv, $"Upward thermal drift (+{drift.CpuDeltaC:F1}°C CPU, higher °C/W) between baseline and recent window - inspect airflow vents, fan curves, or heatsink dust buildup.");
+            drift.HasEnoughSpan = false;
+            drift.Verdict = "Collecting initial non-synthetic thermal baseline across time windows.";
+            drift.VerdictTone = "info";
+            report.Drift = drift;
+            return;
+        }
+
+        drift.HasEnoughSpan = true;
+        drift.EarlyOverallCpuC = Math.Round(early.CpuAvg, 1);
+        drift.RecentOverallCpuC = Math.Round(recent.CpuAvg, 1);
+        drift.CpuDeltaC = Math.Round(recent.CpuAvg - early.CpuAvg, 1);
+
+        drift.EarlyOverallGpuC = Math.Round(early.GpuAvg, 1);
+        drift.RecentOverallGpuC = Math.Round(recent.GpuAvg, 1);
+        drift.GpuDeltaC = early.GpuCount > 0 && recent.GpuCount > 0
+            ? Math.Round(recent.GpuAvg - early.GpuAvg, 1)
+            : 0;
+
+        drift.EarlyCPerWatt = Math.Round(early.CwAvg, 2);
+        drift.RecentCPerWatt = Math.Round(recent.CwAvg, 2);
+
+        bool hasPowerBoth = early.CwCount >= 5 && recent.CwCount >= 5;
+        bool upwardDrift = hasPowerBoth
+            ? (drift.CpuDeltaC >= 4.5 && drift.RecentCPerWatt > drift.EarlyCPerWatt + 0.25)
+            : (drift.CpuDeltaC >= 6.0);
+
+        if (upwardDrift)
+        {
+            drift.Verdict = hasPowerBoth
+                ? string.Create(Inv, $"Upward thermal drift (+{drift.CpuDeltaC:F1}°C CPU, higher °C/W) between baseline and recent window - inspect airflow vents, fan curves, or heatsink dust buildup.")
+                : string.Create(Inv, $"Upward thermal drift (+{drift.CpuDeltaC:F1}°C CPU) between baseline and recent window - inspect airflow vents, fan curves, or heatsink dust buildup.");
             drift.VerdictTone = "warn";
         }
         else if (drift.CpuDeltaC <= -1.5)
@@ -260,34 +383,86 @@ public sealed class DiagnosticsEngine
         }
         else
         {
-            drift.Verdict = string.Create(Inv, $"Stable thermal transfer (CPU Δ {drift.CpuDeltaC:+0.0;-0.0;0.0}°C | GPU Δ {drift.GpuDeltaC:+0.0;-0.0;0.0}°C | {drift.RecentCPerWatt:F2} °C/W) - consistent cooling efficiency with zero thermal degradation.");
+            drift.Verdict = hasPowerBoth
+                ? string.Create(Inv, $"Stable thermal transfer (CPU Δ {drift.CpuDeltaC:+0.0;-0.0;0.0}°C | GPU Δ {drift.GpuDeltaC:+0.0;-0.0;0.0}°C | {drift.RecentCPerWatt:F2} °C/W) - consistent cooling efficiency with zero thermal degradation.")
+                : string.Create(Inv, $"Stable thermal transfer (CPU Δ {drift.CpuDeltaC:+0.0;-0.0;0.0}°C | GPU Δ {drift.GpuDeltaC:+0.0;-0.0;0.0}°C) - consistent cooling efficiency.");
             drift.VerdictTone = "good";
         }
 
         report.Drift = drift;
     }
 
-    private static (double CpuAvg, double GpuAvg, double CPerW) QueryWindowAverages(SqliteConnection conn, long fromTs, long toTs)
+    private static (long Count, double CpuAvg, double GpuAvg, long GpuCount, double CwAvg, long CwCount) QueryWindowAveragesFiltered(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        List<(long Start, long End)> benchWindows,
+        long fromTs,
+        long toTs)
     {
         using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = @"
-            SELECT COALESCE(AVG(cpu_temp), 0),
-                   COALESCE(AVG(gpu_temp), 0),
-                   COALESCE(AVG(CASE WHEN cpu_power > 8 THEN cpu_temp / cpu_power END), 0)
-            FROM samples WHERE ts >= $f AND ts <= $t;";
+            SELECT ts, cpu_temp, gpu_temp, cpu_power
+            FROM samples
+            WHERE ts >= $f AND ts <= $t
+            ORDER BY ts ASC;";
         cmd.Parameters.AddWithValue("$f", fromTs);
         cmd.Parameters.AddWithValue("$t", toTs);
+
+        long cnt = 0, gpuCnt = 0, cwCnt = 0;
+        double cpuSum = 0, gpuSum = 0, cwSum = 0;
+        int benchIdx = 0;
+
         using var r = cmd.ExecuteReader();
-        if (r.Read())
+        while (r.Read())
         {
-            return (r.GetDouble(0), r.GetDouble(1), r.GetDouble(2));
+            long ts = r.GetInt64(0);
+            while (benchIdx < benchWindows.Count && benchWindows[benchIdx].End < ts)
+            {
+                benchIdx++;
+            }
+            if (benchIdx < benchWindows.Count && ts >= benchWindows[benchIdx].Start)
+            {
+                continue;
+            }
+
+            double ct = r.GetDouble(1);
+            double gt = r.GetDouble(2);
+            double cp = r.GetDouble(3);
+            cpuSum += ct;
+            cnt++;
+            if (gt > 10)
+            {
+                gpuSum += gt;
+                gpuCnt++;
+            }
+            if (cp > 8.0)
+            {
+                cwSum += ct / cp;
+                cwCnt++;
+            }
         }
 
-        return (0, 0, 0);
+        return (
+            cnt,
+            cnt > 0 ? cpuSum / cnt : 0,
+            gpuCnt > 0 ? gpuSum / gpuCnt : 0,
+            gpuCnt,
+            cwCnt > 0 ? cwSum / cwCnt : 0,
+            cwCnt);
     }
 
-    private void ComputeScoreAndFindings(DiagnosticsReport report)
+    private void ComputeScoreAndFindings(DiagnosticsReport report, long normalCnt)
     {
+        if (normalCnt == 0)
+        {
+            report.ThermalHealthScore = 100;
+            report.HealthGrade = "Collecting Baseline";
+            report.HealthTone = "info";
+            report.Findings.Add("Collecting initial telemetry baseline - leave CrossSpace running briefly to compute thermal diagnostics.");
+            return;
+        }
+
         int score = 96;
 
         if (report.IdleCpuBaselineC > 68)
@@ -310,7 +485,7 @@ public sealed class DiagnosticsEngine
             score -= (int)Math.Min(15, 4 + report.GpuThrottleTimePct * 2.0);
         }
 
-        if (report.Drift.HasEnoughSpan && report.Drift.CpuDeltaC >= 4.5 && report.Drift.RecentCPerWatt > report.Drift.EarlyCPerWatt + 0.25)
+        if (report.Drift.HasEnoughSpan && report.Drift.VerdictTone == "warn")
         {
             score -= 8;
         }
@@ -373,7 +548,10 @@ public sealed class DiagnosticsEngine
                 "total_torture" => "Total Torture",
                 _ => b.Mode
             };
-            report.Findings.Add(string.Create(Inv, $"Latest Stress ({modeLbl}): Peak {b.PeakCpuTempC:F1}°C CPU / {b.PeakGpuTempC:F1}°C GPU, 15s cooldown -{b.CooldownDropC:F1}°C (Score {b.Score}/100)."));
+            string cdTxt = b.CooldownDropC >= 0
+                ? string.Create(Inv, $"-{b.CooldownDropC:F1}°C")
+                : string.Create(Inv, $"+{Math.Abs(b.CooldownDropC):F1}°C");
+            report.Findings.Add(string.Create(Inv, $"Latest Stress ({modeLbl}): Peak {b.PeakCpuTempC:F1}°C CPU / {b.PeakGpuTempC:F1}°C GPU, 15s cooldown {cdTxt} (Score {b.Score}/100)."));
         }
         else
         {
@@ -390,7 +568,9 @@ public sealed class DiagnosticsEngine
             return string.Create(Inv, $"{(int)ts.TotalDays}d {ts.Hours}h {ts.Minutes}m");
         if (ts.TotalHours >= 1)
             return string.Create(Inv, $"{(int)ts.TotalHours}h {ts.Minutes}m");
-        return string.Create(Inv, $"{Math.Max(1, (int)ts.TotalMinutes)}m {ts.Seconds}s");
+        if (ts.TotalMinutes >= 1)
+            return string.Create(Inv, $"{(int)ts.TotalMinutes}m {ts.Seconds}s");
+        return string.Create(Inv, $"{Math.Max(1, ts.Seconds)}s");
     }
 
     private static string FormatLocalShort(long ts)

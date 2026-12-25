@@ -102,4 +102,37 @@ public sealed class SettingsNormalizerTests
         Assert.Equal(6, s.CustomGpuTemps.Length);
         Assert.Equal(6, s.CustomGpuDuties.Length);
     }
+
+    [Fact]
+    public void SanitizesNonFiniteValuesTrimsStringsAndClonesIndependently()
+    {
+        var s = SettingsNormalizer.Normalize(new AppSettings
+        {
+            LowFanAlertCpuC = double.NaN,
+            CpuAlertTempC = double.PositiveInfinity,
+            MiniHudOpacity = double.NaN,
+            HudScale = double.NegativeInfinity,
+            HudCustomX = double.NaN,
+            HudCustomY = -420.5,
+            TempUnit = " F ",
+            HudLayout = " blade ",
+            HudPosition = " custom "
+        });
+
+        Assert.Equal(86.0, s.LowFanAlertCpuC);
+        Assert.Equal(92.0, s.CpuAlertTempC);
+        Assert.Equal(0.90, s.MiniHudOpacity);
+        Assert.Equal(1.0, s.HudScale);
+        Assert.Equal(-1, s.HudCustomX);
+        Assert.Equal(-420.5, s.HudCustomY);
+        Assert.Equal("F", s.TempUnit);
+        Assert.Equal("blade", s.HudLayout);
+        Assert.Equal("custom", s.HudPosition);
+
+        var copy = SettingsNormalizer.Clone(s);
+        copy.CustomCpuTemps[0] = 55;
+        copy.Theme = "crimson";
+        Assert.NotEqual(copy.CustomCpuTemps[0], s.CustomCpuTemps[0]);
+        Assert.NotEqual(copy.Theme, s.Theme);
+    }
 }

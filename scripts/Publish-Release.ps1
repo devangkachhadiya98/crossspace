@@ -11,7 +11,8 @@
 param(
     [switch]$SkipTests,
     [switch]$SkipGuiSmoke,
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [switch]$RequireInstaller
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,10 +36,13 @@ try {
     $PublishDir = Join-Path $TempRoot 'publish-win-x64'
     $StagingDir = Join-Path $TempRoot 'zip-staging'
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+    Get-ChildItem -Path $OutputDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'CrossSpace-*.zip' -or $_.Name -like 'CrossSpace-Setup-*.exe' -or $_.Name -eq 'SHA256SUMS.txt' } |
+        Remove-Item -Force
     New-Item -ItemType Directory -Path $PublishDir -Force | Out-Null
     New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 
-    Write-Host "==> Building CrossSpace $Version (Release, x64)" -ForegroundColor Cyan
+    Write-Host "==> Building CrossSpace $Version (Release)" -ForegroundColor Cyan
     dotnet build .\CrossSpace.sln -c Release --artifacts-path $ArtifactsBuildDir
     if ($LASTEXITCODE -ne 0) { throw "Release build failed with exit code $LASTEXITCODE." }
 
@@ -70,7 +74,11 @@ try {
         }
 
         Write-Host '==> Running self-contained GUI --smoke-test' -ForegroundColor Cyan
-        $GuiProc = Start-Process -FilePath $PublishedExe -ArgumentList '--smoke-test' -Wait -PassThru
+        $GuiProc = Start-Process -FilePath $PublishedExe -ArgumentList '--smoke-test' -PassThru
+        if (-not $GuiProc.WaitForExit(90000)) {
+            try { $GuiProc.Kill() } catch { }
+            throw 'Published GUI smoke test timed out after 90 seconds.'
+        }
         if ($GuiProc.ExitCode -ne 0) { throw "Published GUI smoke test failed with exit code $($GuiProc.ExitCode)." }
     }
 
@@ -88,12 +96,13 @@ try {
     $PackagedArtifacts = @($ZipPath)
 
     if (-not $SkipInstaller) {
-        $IsccCandidates = @(
-            (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
-            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
-        ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+        $CandidateList = New-Object System.Collections.Generic.List[string]
+        $IsccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue
+        if ($IsccCmd) { $CandidateList.Add($IsccCmd) }
+        if ($env:LOCALAPPDATA) { $CandidateList.Add((Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')) }
+        if (${env:ProgramFiles(x86)}) { $CandidateList.Add((Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')) }
+        if ($env:ProgramFiles) { $CandidateList.Add((Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')) }
+        $IsccCandidates = $CandidateList | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
         if ($IsccCandidates) {
             Write-Host "==> Compiling Inno Setup 6 installer ($IsccCandidates)" -ForegroundColor Cyan
@@ -105,6 +114,12 @@ try {
             if (Test-Path $SetupPath) {
                 $PackagedArtifacts += $SetupPath
             }
+            elseif ($RequireInstaller) {
+                throw "Expected compiled installer at $SetupPath."
+            }
+        }
+        elseif ($RequireInstaller) {
+            throw 'Inno Setup 6 (ISCC.exe) was not found, but -RequireInstaller was specified.'
         }
         else {
             Write-Warning 'Inno Setup 6 (ISCC.exe) was not found; skipping Setup EXE compilation.'

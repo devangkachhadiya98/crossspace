@@ -5,6 +5,9 @@ namespace CrossSpace.App.Services;
 
 public sealed class SettingsService
 {
+    private static readonly JsonSerializerOptions ReadOpts = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions WriteOpts = new() { WriteIndented = true };
+
     private readonly CrossSpacePaths _paths;
     private readonly string _exePath;
     private readonly object _lock = new();
@@ -22,6 +25,14 @@ public sealed class SettingsService
         Load();
     }
 
+    public AppSettings GetSnapshot()
+    {
+        lock (_lock)
+        {
+            return SettingsNormalizer.Clone(Current);
+        }
+    }
+
     public void Load()
     {
         lock (_lock)
@@ -31,10 +42,7 @@ public sealed class SettingsService
                 if (File.Exists(_paths.SettingsPath))
                 {
                     var json = File.ReadAllText(_paths.SettingsPath);
-                    var parsed = JsonSerializer.Deserialize<AppSettings>(json, new JsonSerializerOptions
-                    {
-                        PropertyNameCaseInsensitive = true
-                    });
+                    var parsed = JsonSerializer.Deserialize<AppSettings>(json, ReadOpts);
                     Current = SettingsNormalizer.Normalize(parsed);
                 }
                 else
@@ -55,26 +63,47 @@ public sealed class SettingsService
         }
     }
 
-    public AppSettings Update(AppSettings updated)
+    public AppSettings Update(Action<AppSettings> mutate)
     {
+        AppSettings snapshot;
         lock (_lock)
         {
-            Current = SettingsNormalizer.Normalize(updated);
-            if (!_paths.IsPortableMode)
-            {
-                ApplyStartupRegistration(Current.StartWithWindows);
-                Current.StartWithWindows = IsRegisteredInStartup();
-            }
-            SaveInternal();
+            var copy = SettingsNormalizer.Clone(Current);
+            mutate(copy);
+            snapshot = ApplyNormalizedUpdateLocked(copy);
         }
-        SettingsChanged?.Invoke(Current);
-        return Current;
+        SettingsChanged?.Invoke(SettingsNormalizer.Clone(snapshot));
+        return snapshot;
+    }
+
+    public AppSettings Update(AppSettings updated)
+    {
+        AppSettings snapshot;
+        lock (_lock)
+        {
+            snapshot = ApplyNormalizedUpdateLocked(SettingsNormalizer.Clone(updated));
+        }
+        SettingsChanged?.Invoke(SettingsNormalizer.Clone(snapshot));
+        return snapshot;
+    }
+
+    private AppSettings ApplyNormalizedUpdateLocked(AppSettings candidate)
+    {
+        bool prevStartWithWin = Current.StartWithWindows;
+        Current = SettingsNormalizer.Normalize(candidate);
+        if (!_paths.IsPortableMode && Current.StartWithWindows != prevStartWithWin)
+        {
+            ApplyStartupRegistration(Current.StartWithWindows);
+            Current.StartWithWindows = IsRegisteredInStartup();
+        }
+        SaveInternal();
+        return SettingsNormalizer.Clone(Current);
     }
 
     private void SaveInternal()
     {
         var tmp = _paths.SettingsPath + ".tmp";
-        var json = JsonSerializer.Serialize(Current, new JsonSerializerOptions { WriteIndented = true });
+        var json = JsonSerializer.Serialize(Current, WriteOpts);
         File.WriteAllText(tmp, json);
         File.Move(tmp, _paths.SettingsPath, true);
     }

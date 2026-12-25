@@ -16,9 +16,9 @@
         <svg class="crossspace-emblem" viewBox="0 0 64 64" width="42" height="42" fill="none">
           <defs>
             <linearGradient id="csRingGrad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#ffffff"/>
-              <stop offset="55%" stop-color="#bae6fd"/>
-              <stop offset="100%" stop-color="var(--accent)"/>
+              <stop offset="0%" style="stop-color:var(--logo-stop-1, #ffffff)"/>
+              <stop offset="55%" style="stop-color:var(--logo-stop-2, #bae6fd)"/>
+              <stop offset="100%" style="stop-color:var(--accent)"/>
             </linearGradient>
           </defs>
           <!-- 3 Bold Sculpted 96° Arc Segments with 24° Radial Notches (Circumference on r=21 is 131.95; 96° = 35.2, 24° gap = 8.8) -->
@@ -217,10 +217,10 @@
                     <div class="bar-tick-mark" style="left:85%"></div>
                   </div>
                   <div class="prop-scale-labels">
-                    <span style="left:0%">0°</span>
-                    <span style="left:50%;transform:translateX(-50%)">50°</span>
-                    <span class="warn-lbl" style="left:85%;transform:translateX(-65%)">85°</span>
-                    <span style="right:0%">100°</span>
+                    <span style="left:0%" data-scale-c="0">0°</span>
+                    <span style="left:50%;transform:translateX(-50%)" data-scale-c="50">50°</span>
+                    <span class="warn-lbl" style="left:85%;transform:translateX(-65%)" data-scale-c="85">85°</span>
+                    <span style="right:0%" data-scale-c="100">100°</span>
                   </div>
                 </div>
                 <div class="util-subbar-wrap">
@@ -267,10 +267,10 @@
                     <div class="bar-tick-mark" style="left:82.1%"></div>
                   </div>
                   <div class="prop-scale-labels">
-                    <span style="left:0%">0°</span>
-                    <span style="left:52.6%;transform:translateX(-50%)">50°</span>
-                    <span class="warn-lbl" style="left:82.1%;transform:translateX(-50%)">78°</span>
-                    <span style="right:0%">95°</span>
+                    <span style="left:0%" data-scale-c="0">0°</span>
+                    <span style="left:52.6%;transform:translateX(-50%)" data-scale-c="50">50°</span>
+                    <span class="warn-lbl" style="left:82.1%;transform:translateX(-50%)" data-scale-c="78">78°</span>
+                    <span style="right:0%" data-scale-c="95">95°</span>
                   </div>
                 </div>
                 <div class="util-subbar-wrap" id="ovGpuUtilSubbarWrap">
@@ -388,7 +388,7 @@
             <button class="stage-mode-tab auto active" data-qfan="auto" data-msi-id="2" id="ribBtnBal">Balanced</button>
             <button class="stage-mode-tab quiet" data-qfan="silent" data-msi-id="3" id="ribBtnSilent">Silent</button>
             <button class="stage-mode-tab quiet hidden" data-msi-only="1" data-msi-id="4" id="ribBtnBattery">Super Battery</button>
-            <button class="stage-mode-tab custom" data-msi-id="5" data-jump-view="fans" id="ribBtnCustom">User Custom ⚙</button>
+            <button class="stage-mode-tab custom" data-msi-id="5" id="ribBtnCustom">User Custom ⚙</button>
             <button class="stage-mode-tab boost" data-qfan="cooler_boost" id="ribBtnBoost">Max Boost</button>
           </div>
         </div>
@@ -419,9 +419,9 @@
               <div class="ov-chart-controls-bar">
                 <div class="ov-left-toggles" id="ovTempToggles">
                   <span class="toggle-caption">Traces:</span>
-                  <label class="trace-pill"><input type="checkbox" value="cpuTempC" checked /><i style="background:#38bdf8"></i>CPU °C</label>
-                  <label class="trace-pill"><input type="checkbox" value="gpuTempC" checked /><i style="background:#10b981"></i>GPU °C</label>
-                  <label class="trace-pill"><input type="checkbox" value="ssdTempC" /><i style="background:#fb7185"></i>SSD °C</label>
+                  <label class="trace-pill"><input type="checkbox" value="cpuTempC" checked /><i style="background:#38bdf8"></i>CPU <span class="unit-temp">°C</span></label>
+                  <label class="trace-pill"><input type="checkbox" value="gpuTempC" checked /><i style="background:#10b981"></i>GPU <span class="unit-temp">°C</span></label>
+                  <label class="trace-pill"><input type="checkbox" value="ssdTempC" /><i style="background:#fb7185"></i>SSD <span class="unit-temp">°C</span></label>
                 </div>
                 <div class="ov-right-metric">
                   <span class="toggle-caption">Overlay:</span>
@@ -604,14 +604,14 @@
                   <span>Manual Fan 1 (CPU)</span>
                   <strong id="lblManualCpuPct">55%</strong>
                 </div>
-                <input type="range" id="rngManualCpu" min="0" max="100" step="5" value="55" />
+                <input type="range" id="rngManualCpu" min="20" max="100" step="5" value="55" />
               </div>
               <div class="manual-slider-col">
                 <div class="sys-bar-label">
                   <span>Manual Fan 2 (GPU)</span>
                   <strong id="lblManualGpuPct">55%</strong>
                 </div>
-                <input type="range" id="rngManualGpu" min="0" max="100" step="5" value="55" />
+                <input type="range" id="rngManualGpu" min="20" max="100" step="5" value="55" />
               </div>
               <button class="btn btn-sm btn-primary" id="btnApplyManualSliders">Apply %</button>
             </div>
@@ -732,7 +732,7 @@
             <div class="mode-switch">
               <button class="mode-btn active" data-gmode="combined">Combined</button>
               <button class="mode-btn" data-gmode="stacked">3-Pane Sync</button>
-              <button class="mode-btn" data-gmode="scatter">W vs °C</button>
+              <button class="mode-btn" data-gmode="scatter">W vs <span class="unit-temp">°C</span></button>
               <button class="mode-btn" data-gmode="histogram">Histogram</button>
             </div>
           </div>
@@ -750,9 +750,9 @@
 
           <div class="graph-subbar">
             <div class="series-toggles-inline" id="combinedSeriesToggles">
-              <label class="trace-pill"><input type="checkbox" data-axis="left" data-unit="C" value="cpuTempC" checked /><i style="background:#38bdf8"></i>CPU °C</label>
-              <label class="trace-pill"><input type="checkbox" data-axis="left" data-unit="C" value="gpuTempC" checked /><i style="background:#10b981"></i>GPU °C</label>
-              <label class="trace-pill"><input type="checkbox" data-axis="left" data-unit="C" value="ssdTempC" /><i style="background:#fb7185"></i>SSD °C</label>
+              <label class="trace-pill"><input type="checkbox" data-axis="left" data-unit="C" value="cpuTempC" checked /><i style="background:#38bdf8"></i>CPU <span class="unit-temp">°C</span></label>
+              <label class="trace-pill"><input type="checkbox" data-axis="left" data-unit="C" value="gpuTempC" checked /><i style="background:#10b981"></i>GPU <span class="unit-temp">°C</span></label>
+              <label class="trace-pill"><input type="checkbox" data-axis="left" data-unit="C" value="ssdTempC" /><i style="background:#fb7185"></i>SSD <span class="unit-temp">°C</span></label>
               <span class="sub-sep">|</span>
               <label class="trace-pill"><input type="checkbox" data-axis="right" data-unit="RPM" value="cpuFanRpm" checked /><i style="background:#f59e0b"></i>Fan 1 RPM</label>
               <label class="trace-pill"><input type="checkbox" data-axis="right" data-unit="RPM" value="gpuFanRpm" checked /><i style="background:#a78bfa"></i>Fan 2 RPM</label>
@@ -768,7 +768,7 @@
               <span>P95 <strong id="gsCpuP95">--°</strong></span>
               <span>GPU <strong id="gsGpuAvgMax">--/--°</strong></span>
               <span>Clk <strong id="gsAvgClock">--GHz</strong></span>
-              <span>≥85° <strong id="gsOver85">0%</strong></span>
+              <span><span id="gsOver85Lbl">≥85°</span> <strong id="gsOver85">0%</strong></span>
               <span>Pts <strong id="gsSampleCount">0</strong></span>
             </div>
           </div>
@@ -784,7 +784,7 @@
         <div class="stacked-charts-grid hidden" id="stackedChartsContainer">
           <div class="card sculpted-card stacked-card">
             <div class="stacked-head">
-              <div class="stacked-title">Temperatures (20°C – 100°C)</div>
+              <div class="stacked-title" id="stackTempTitle">Temperatures (20°C – 100°C)</div>
               <div class="legend-inline">
                 <span class="leg-item"><i style="background:#38bdf8"></i>CPU</span>
                 <span class="leg-item"><i style="background:#10b981"></i>GPU</span>
@@ -1104,7 +1104,7 @@
               <div class="drift-box">
                 <span>Thermal Resistance</span>
                 <strong id="driftCwVals">-- → -- °C/W</strong>
-                <div class="therm-bar-track" style="margin-top:4px"><div class="therm-bar-fill sys-fill" style="width:52%"></div></div>
+                <div class="therm-bar-track" style="margin-top:4px"><div class="therm-bar-fill sys-fill" id="driftCwBar" style="width:0%"></div></div>
               </div>
             </div>
             <div class="drift-window-footer">
@@ -1363,7 +1363,7 @@
             <div class="setting-row-2col">
               <div>
                 <label class="ctrl-lbl">Background Opacity (<span id="lblHudOpacityStudio">90%</span>)</label>
-                <input type="range" id="rngHudOpacityStudio" min="45" max="100" step="2" value="90" style="width:100%" />
+                <input type="range" id="rngHudOpacityStudio" min="40" max="100" step="2" value="90" style="width:100%" />
               </div>
               <div>
                 <label class="ctrl-lbl">Corner Radius (<span id="lblHudRadiusStudio">14 px</span>)</label>
@@ -1818,6 +1818,7 @@
       <div class="wiz-footer">
         <span class="panel-sub" id="wizStatusMsg">Saved locally. Can be changed anytime in Settings.</span>
         <div class="btn-row">
+          <button class="btn btn-ghost hidden" id="btnCloseSetupWizard">Cancel</button>
           <button class="btn btn-primary" id="btnFinishSetupWizard">✓ Complete Setup &amp; Launch</button>
         </div>
       </div>

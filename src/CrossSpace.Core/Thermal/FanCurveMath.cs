@@ -11,20 +11,40 @@ public static class FanCurveMath
     /// </summary>
     public static int InterpolateDutyPercent(double tempC, int[] tempsC, int[] dutiesPct)
     {
-        if (tempsC == null || dutiesPct == null || tempsC.Length == 0 || tempsC.Length != dutiesPct.Length)
+        if (!double.IsFinite(tempC) || tempsC == null || dutiesPct == null || tempsC.Length == 0 || tempsC.Length != dutiesPct.Length)
         {
             return 50;
         }
 
-        if (tempC <= tempsC[0])
+        if (tempC < tempsC[0])
         {
             return Math.Clamp(dutiesPct[0], 0, 100);
+        }
+
+        if (tempC == tempsC[0])
+        {
+            int idx = 0;
+            while (idx + 1 < tempsC.Length && tempsC[idx + 1] == tempsC[0])
+            {
+                idx++;
+            }
+            return Math.Clamp(dutiesPct[idx], 0, 100);
         }
 
         for (int i = 1; i < tempsC.Length; i++)
         {
             if (tempC <= tempsC[i])
             {
+                if (tempC == tempsC[i])
+                {
+                    int tieEnd = i;
+                    while (tieEnd + 1 < tempsC.Length && tempsC[tieEnd + 1] == tempsC[i])
+                    {
+                        tieEnd++;
+                    }
+                    return Math.Clamp(dutiesPct[tieEnd], 0, 100);
+                }
+
                 double span = Math.Max(1.0, tempsC[i] - tempsC[i - 1]);
                 double ratio = (tempC - tempsC[i - 1]) / span;
                 double interpolated = dutiesPct[i - 1] + (ratio * (dutiesPct[i] - dutiesPct[i - 1]));
@@ -46,27 +66,32 @@ public static class FanCurveMath
         double baselineRpm = 1800.0,
         double baselineDba = 21.0)
     {
-        double db1 = cpuFanRpm > 400
-            ? baselineDba + 50.0 * Math.Log10(Math.Max(1.0, cpuFanRpm) / baselineRpm)
-            : 0.0;
-        double db2 = gpuFanRpm > 400
-            ? baselineDba + 50.0 * Math.Log10(Math.Max(1.0, gpuFanRpm) / baselineRpm)
-            : 0.0;
-
-        double totalDba = 0.0;
-        if (db1 > 0 && db2 > 0)
+        if (!double.IsFinite(baselineRpm) || baselineRpm <= 0)
         {
-            totalDba = 10.0 * Math.Log10(Math.Pow(10.0, db1 / 10.0) + Math.Pow(10.0, db2 / 10.0));
+            baselineRpm = 1800.0;
         }
-        else if (db1 > 0 || db2 > 0)
+        if (!double.IsFinite(baselineDba))
         {
-            totalDba = Math.Max(db1, db2);
+            baselineDba = 21.0;
         }
 
-        if (totalDba <= 0.1)
+        bool fan1Active = cpuFanRpm > 400;
+        bool fan2Active = gpuFanRpm > 400;
+        if (!fan1Active && !fan2Active)
         {
             return (0.0, "Zero RPM");
         }
+
+        double db1 = fan1Active
+            ? Math.Max(19.5, baselineDba + 50.0 * Math.Log10(cpuFanRpm / baselineRpm))
+            : 0.0;
+        double db2 = fan2Active
+            ? Math.Max(19.5, baselineDba + 50.0 * Math.Log10(gpuFanRpm / baselineRpm))
+            : 0.0;
+
+        double totalDba = fan1Active && fan2Active
+            ? 10.0 * Math.Log10(Math.Pow(10.0, db1 / 10.0) + Math.Pow(10.0, db2 / 10.0))
+            : Math.Max(db1, db2);
 
         double rounded = Math.Round(Math.Max(19.5, totalDba), 1);
         string label = rounded switch

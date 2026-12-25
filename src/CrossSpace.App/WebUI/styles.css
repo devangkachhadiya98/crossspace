@@ -138,8 +138,17 @@
   --text-dim: #64748b;
   --accent: #0284c7;
   --accent-2: #059669;
+  --logo-stop-1: #0f172a;
+  --logo-stop-2: #0284c7;
   color-scheme: light;
 }
+[data-theme="daylight"] .status-badge.info { color: #0369a1; }
+[data-theme="daylight"] .status-badge.warn { color: #b45309; }
+[data-theme="daylight"] .btn-danger-sm { color: #be123c; }
+[data-theme="daylight"] .rail-icon-action { color: #b45309; }
+[data-theme="daylight"] .admin-ec-banner strong { color: #b45309; }
+[data-theme="daylight"] #settingsRamResult { color: #047857; }
+[data-theme="daylight"] .wiz-option { background: rgba(241, 245, 249, 0.85); }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -421,7 +430,7 @@ html, body {
   border-color: var(--border-strong);
   color: #fff;
 }
-[data-theme="cyberpunk"] .btn-primary, [data-theme="titanium"] .btn-primary {
+[data-theme="cyberpunk"] .btn-primary, [data-theme="titanium"] .btn-primary, [data-theme="aurora"] .btn-primary {
   color: #090d16;
   font-weight: 750;
 }
@@ -477,8 +486,8 @@ input:focus { border-color: var(--accent); }
   transition: width 0.35s ease;
 }
 
-/* Views & Cards — Strictly Viewport-Locked (Zero Page Scroll in Windowed or Fullscreen!) */
-.view { display: none; flex: 1; height: 100%; min-height: 0; overflow: hidden; padding: 10px 15px 12px; gap: 10px; flex-direction: column; }
+/* Views & Cards — Fit cleanly on desktop and scroll gracefully on smaller viewports */
+.view { display: none; flex: 1; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 10px 15px 12px; gap: 10px; flex-direction: column; }
 .view.active { display: flex; }
 
 .card {
@@ -890,7 +899,11 @@ canvas { width: 100%; height: 100%; display: block; }
   flex: 1;
   align-items: stretch;
 }
-@media (max-width: 1120px) { .settings-studio-grid { grid-template-columns: 1fr; } }
+@media (max-width: 1120px) {
+  .settings-studio-grid { grid-template-columns: 1fr; }
+  #view-settings .settings-studio-grid,
+  #view-overlay .settings-studio-grid { grid-template-rows: auto; overflow: visible; flex: 0 0 auto; }
+}
 
 .stress-head-badges {
   display: flex;
@@ -1603,7 +1616,7 @@ canvas { width: 100%; height: 100%; display: block; }
 /* Sculpted Non-Rectangular Cards & Chamfers */
 .sculpted-card {
   border-radius: 16px;
-  background: linear-gradient(155deg, var(--bg-card), rgba(10, 14, 24, 0.92));
+  background: linear-gradient(155deg, var(--bg-card), color-mix(in srgb, var(--bg-base) 92%, #000));
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
 }
 [data-theme="daylight"] .sculpted-card {
@@ -1626,7 +1639,7 @@ canvas { width: 100%; height: 100%; display: block; }
   gap: 11px;
   padding: 8px 12px;
   border-radius: 15px;
-  background: linear-gradient(140deg, rgba(30, 41, 68, 0.52), rgba(13, 19, 33, 0.88));
+  background: linear-gradient(140deg, color-mix(in srgb, var(--bg-card-hover) 68%, transparent), color-mix(in srgb, var(--bg-card) 92%, var(--bg-base)));
   border: 1px solid var(--border);
   overflow: hidden;
 }
@@ -2023,7 +2036,8 @@ canvas { width: 100%; height: 100%; display: block; }
   gap: 8px;
   min-height: 0;
   justify-content: flex-start;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 #view-overlay .hud-opt-card { padding: 7px 10px; }
 #view-overlay .hud-toggles-matrix { padding: 8px 10px; gap: 5px; }

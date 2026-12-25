@@ -162,12 +162,16 @@ public static class SystemQuickControls
         try
         {
             using var searcher = new ManagementObjectSearcher(@"\\.\root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
-            foreach (ManagementObject obj in searcher.Get())
+            using var col = searcher.Get();
+            foreach (ManagementObject obj in col)
             {
-                if (obj["CurrentBrightness"] != null)
+                using (obj)
                 {
-                    pct = Math.Clamp(Convert.ToInt32(obj["CurrentBrightness"], CultureInfo.InvariantCulture), 0, 100);
-                    return true;
+                    if (obj["CurrentBrightness"] != null)
+                    {
+                        pct = Math.Clamp(Convert.ToInt32(obj["CurrentBrightness"], CultureInfo.InvariantCulture), 0, 100);
+                        return true;
+                    }
                 }
             }
         }
@@ -181,15 +185,19 @@ public static class SystemQuickControls
         try
         {
             using var searcher = new ManagementObjectSearcher(@"\\.\root\WMI", "SELECT InstanceName FROM WmiMonitorBrightnessMethods");
-            foreach (ManagementObject obj in searcher.Get())
+            using var col = searcher.Get();
+            foreach (ManagementObject obj in col)
             {
-                obj.InvokeMethod("WmiSetBrightness", new object[] { 1u, (byte)clamped });
-                lock (_sync)
+                using (obj)
                 {
-                    _cachedDisplay.BrightnessSupported = true;
-                    _cachedDisplay.BrightnessPct = clamped;
+                    obj.InvokeMethod("WmiSetBrightness", new object[] { 1u, (byte)clamped });
+                    lock (_sync)
+                    {
+                        _cachedDisplay.BrightnessSupported = true;
+                        _cachedDisplay.BrightnessPct = clamped;
+                    }
+                    return (true, clamped);
                 }
-                return (true, clamped);
             }
         }
         catch { }
@@ -282,7 +290,7 @@ public static class SystemQuickControls
 
         try
         {
-            Process.Start(new ProcessStartInfo
+            using var _ = Process.Start(new ProcessStartInfo
             {
                 FileName = target,
                 UseShellExecute = true

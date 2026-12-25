@@ -29,6 +29,10 @@ public sealed class WddmGpuSnapshot
     {
         get; set;
     }
+    public double DiscreteDedicatedMemMb
+    {
+        get; set;
+    }
     public double TotalTaskManagerGpuPct
     {
         get; set;
@@ -259,10 +263,7 @@ public sealed class WddmGpuEngineTracker : IDisposable
                 uint status = PdhGetFormattedCounterArrayW(_gpuCounter, PDH_FMT_DOUBLE, ref needed, out uint itemCount, _buffer);
                 if (status == PDH_MORE_DATA && needed > 0)
                 {
-                    if (_buffer != IntPtr.Zero)
-                        Marshal.FreeHGlobal(_buffer);
-                    _bufferCap = needed + 16384;
-                    _buffer = Marshal.AllocHGlobal((int)_bufferCap);
+                    EnsureBufferCapacity(needed);
                     needed = _bufferCap;
                     status = PdhGetFormattedCounterArrayW(_gpuCounter, PDH_FMT_DOUBLE, ref needed, out itemCount, _buffer);
                 }
@@ -276,7 +277,7 @@ public sealed class WddmGpuEngineTracker : IDisposable
                 int stride = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM_W>();
                 for (uint i = 0; i < itemCount; i++)
                 {
-                    var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_W>(_buffer + (int)(i * stride));
+                    var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_W>(_buffer + (nint)(i * (uint)stride));
                     if (item.FmtValue.CStatus != 0)
                         continue;
                     double val = item.FmtValue.doubleValue;
@@ -357,6 +358,9 @@ public sealed class WddmGpuEngineTracker : IDisposable
                 double dSharedBytes = !string.IsNullOrEmpty(DiscreteLuidToken)
                     ? ReadAdapterMemoryCounterBytes(_gpuSharedMemCounter, DiscreteLuidToken)
                     : 0;
+                double dDedBytes = !string.IsNullOrEmpty(DiscreteLuidToken)
+                    ? ReadAdapterMemoryCounterBytes(_gpuDedicatedMemCounter, DiscreteLuidToken)
+                    : 0;
 
                 snap.DiscreteWddmPct = Math.Round(dMax, 1);
                 snap.IntegratedWddmPct = Math.Round(iMax, 1);
@@ -364,12 +368,26 @@ public sealed class WddmGpuEngineTracker : IDisposable
                 snap.IntegratedVideoPct = Math.Round(iVideo, 1);
                 snap.IntegratedMemUsedMb = Math.Round(iMemBytes / (1024.0 * 1024.0), 0);
                 snap.DiscreteSharedMemMb = Math.Round(dSharedBytes / (1024.0 * 1024.0), 0);
+                snap.DiscreteDedicatedMemMb = Math.Round(dDedBytes / (1024.0 * 1024.0), 0);
                 snap.TotalTaskManagerGpuPct = Math.Round(anyMax, 1);
             }
             catch { }
         }
 
         return snap;
+    }
+
+    private void EnsureBufferCapacity(uint needed)
+    {
+        if (_buffer != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(_buffer);
+            _buffer = IntPtr.Zero;
+            _bufferCap = 0;
+        }
+        uint nextCap = checked(needed + 16384u);
+        _buffer = Marshal.AllocHGlobal((nint)nextCap);
+        _bufferCap = nextCap;
     }
 
     private double ReadAdapterMemoryCounterBytes(IntPtr counter, string targetLuid)
@@ -380,10 +398,7 @@ public sealed class WddmGpuEngineTracker : IDisposable
         uint st = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, ref needed, out uint cnt, _buffer);
         if (st == PDH_MORE_DATA && needed > 0)
         {
-            if (_buffer != IntPtr.Zero)
-                Marshal.FreeHGlobal(_buffer);
-            _bufferCap = needed + 16384;
-            _buffer = Marshal.AllocHGlobal((int)_bufferCap);
+            EnsureBufferCapacity(needed);
             needed = _bufferCap;
             st = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, ref needed, out cnt, _buffer);
         }
@@ -394,7 +409,7 @@ public sealed class WddmGpuEngineTracker : IDisposable
         double total = 0;
         for (uint i = 0; i < cnt; i++)
         {
-            var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_W>(_buffer + (int)(i * stride));
+            var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_W>(_buffer + (nint)(i * (uint)stride));
             if (item.FmtValue.CStatus != 0)
                 continue;
             string? nm = Marshal.PtrToStringUni(item.szName);
@@ -419,6 +434,8 @@ public sealed class WddmGpuEngineTracker : IDisposable
                 catch { }
                 _query = IntPtr.Zero;
                 _gpuCounter = IntPtr.Zero;
+                _gpuSharedMemCounter = IntPtr.Zero;
+                _gpuDedicatedMemCounter = IntPtr.Zero;
             }
             if (_buffer != IntPtr.Zero)
             {

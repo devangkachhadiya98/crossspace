@@ -10,4 +10,7 @@ RUN dotnet restore tests/CrossSpace.Tests/CrossSpace.Tests.csproj
 COPY src/CrossSpace.Core/ src/CrossSpace.Core/
 COPY tests/CrossSpace.Tests/ tests/CrossSpace.Tests/
 
-RUN dotnet test tests/CrossSpace.Tests/CrossSpace.Tests.csproj -c Release --no-restore --verbosity normal
+RUN dotnet build tests/CrossSpace.Tests/CrossSpace.Tests.csproj -c Release --no-restore
+RUN dotnet test tests/CrossSpace.Tests/CrossSpace.Tests.csproj -c Release --no-build --verbosity normal
+
+ENTRYPOINT ["dotnet", "test", "tests/CrossSpace.Tests/CrossSpace.Tests.csproj", "-c", "Release", "--no-build", "--verbosity", "normal"]

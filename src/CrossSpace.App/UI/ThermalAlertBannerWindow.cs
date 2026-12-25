@@ -56,6 +56,8 @@ public sealed class ThermalAlertBannerWindow : Window
     private DispatcherTimer? _dismissTimer;
     private double _dismissRemainingSec;
     private double _dismissTotalSec;
+    private bool _dismissInitialized;
+    private int _dismissConfiguredSec = -1;
     private AppSettings _cfg;
     private readonly bool _canControlFans;
 
@@ -376,7 +378,12 @@ public sealed class ThermalAlertBannerWindow : Window
             ? $"↻ Auto ({s.WindowsPowerPlan})"
             : "↻ Balanced Plan";
 
-        ConfigureAutoDismiss(_cfg.AlertAutoDismissSec);
+        if (!_dismissInitialized || playChime || _dismissConfiguredSec != _cfg.AlertAutoDismissSec)
+        {
+            ConfigureAutoDismiss(_cfg.AlertAutoDismissSec);
+            _dismissInitialized = true;
+            _dismissConfiguredSec = _cfg.AlertAutoDismissSec;
+        }
         ApplyAlertPosition();
 
         if (playChime && _cfg.AlertSoundEnabled)
@@ -426,6 +433,13 @@ public sealed class ThermalAlertBannerWindow : Window
             _countdownFill.Width = Math.Max(4, (_dismissRemainingSec / _dismissTotalSec) * 394.0);
         };
         _dismissTimer.Start();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _dismissTimer?.Stop();
+        _dismissTimer = null;
+        base.OnClosed(e);
     }
 
     private static System.Windows.Controls.Button BuildActionButton(

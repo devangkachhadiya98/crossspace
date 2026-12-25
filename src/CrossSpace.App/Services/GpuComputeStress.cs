@@ -50,7 +50,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
     }
 
     float4 res = (a + b + c + d) * 0.25f;
-    if (res.x > 1e18f || res.x < -1e18f || isnan(res.x))
+    if (any(isnan(res) || isinf(res) || abs(res) > 1e18f))
         res = float4(0.5f, 0.5f, 0.5f, 0.5f);
 
     OutBuf[idx] = res;
@@ -78,6 +78,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
 
         var gpuThread = new Thread(() =>
         {
+            int scaleDownShift = 0;
+            int consecutiveFailures = 0;
             try
             {
                 while (!token.IsCancellationRequested)
@@ -85,7 +87,16 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
                     bool needsRecreate;
                     try
                     {
-                        needsRecreate = RunDeviceSession(intensityPct, targetIntegratedGpu, logDir, onAdapterBound, onFlopsRetired, token);
+                        needsRecreate = RunDeviceSession(intensityPct, targetIntegratedGpu, scaleDownShift, logDir, onAdapterBound, onFlopsRetired, token);
+                        if (needsRecreate)
+                        {
+                            consecutiveFailures++;
+                            scaleDownShift = Math.Min(3, scaleDownShift + 1);
+                        }
+                        else
+                        {
+                            consecutiveFailures = 0;
+                        }
                     }
                     catch (OperationCanceledException)
                     {
@@ -99,12 +110,25 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
                                 string.Create(CultureInfo.InvariantCulture, $"{DateTime.Now:HH:mm:ss} Session error: {ex.Message}{Environment.NewLine}"));
                         }
                         catch { }
+                        consecutiveFailures++;
+                        scaleDownShift = Math.Min(3, scaleDownShift + 1);
                         needsRecreate = true;
                     }
 
-                    if (!needsRecreate || token.IsCancellationRequested)
+                    if (!needsRecreate || token.IsCancellationRequested || consecutiveFailures >= 5)
+                    {
+                        if (consecutiveFailures >= 5)
+                        {
+                            try
+                            {
+                                File.AppendAllText(Path.Combine(logDir, "gpu_stress.log"),
+                                    string.Create(CultureInfo.InvariantCulture, $"{DateTime.Now:HH:mm:ss} Aborting GPU stress after 5 consecutive failures.{Environment.NewLine}"));
+                            }
+                            catch { }
+                        }
                         break;
-                    Thread.Sleep(150);
+                    }
+                    Thread.Sleep(250);
                 }
                 tcs.TrySetResult();
             }
@@ -126,6 +150,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
     private static bool RunDeviceSession(
         int intensityPct,
         bool targetIntegratedGpu,
+        int scaleDownShift,
         string logDir,
         Action<string> onAdapterBound,
         Action<long>? onFlopsRetired,
@@ -219,8 +244,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
                 }
                 errorBlob?.Dispose();
 
-                using var shader = device.CreateComputeShader(codeBlob.AsBytes());
-                codeBlob.Dispose();
+                using var shader = CreateShaderAndDisposeBlob(device, codeBlob);
 
                 const uint elemCount = 2_097_152u;
                 var bufDesc = new BufferDescription(
@@ -251,23 +275,27 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
                 const int ringSize = 3;
                 var ring = new ID3D11Query[ringSize];
                 var slotStartMs = new long[ringSize];
-                for (int q = 0; q < ringSize; q++)
-                {
-                    ring[q] = device.CreateQuery(new QueryDescription(QueryType.Event));
-                }
 
                 try
                 {
+                    for (int q = 0; q < ringSize; q++)
+                    {
+                        ring[q] = device.CreateQuery(new QueryDescription(QueryType.Event));
+                    }
+
                     context.CSSetShader(shader);
                     context.CSSetUnorderedAccessViews(0, new[] { uav });
                     context.CSSetConstantBuffers(0, new[] { constantBuffer });
 
-                    uint innerLoops = targetIntegratedGpu
+                    uint divisor = 1u << Math.Clamp(scaleDownShift, 0, 3);
+                    uint baseInnerLoops = targetIntegratedGpu
                         ? (intensityPct >= 90 ? 180u : intensityPct >= 70 ? 120u : 70u)
                         : (intensityPct >= 90 ? 480u : intensityPct >= 70 ? 320u : 180u);
-                    uint threadGroups = targetIntegratedGpu
+                    uint baseThreadGroups = targetIntegratedGpu
                         ? (intensityPct >= 90 ? 512u : intensityPct >= 70 ? 384u : 256u)
                         : (intensityPct >= 90 ? 2048u : intensityPct >= 70 ? 1536u : 1024u);
+                    uint innerLoops = Math.Max(16u, baseInnerLoops / divisor);
+                    uint threadGroups = Math.Max(64u, baseThreadGroups / divisor);
                     const int dispatchesPerBatch = 2;
 
                     uint batchIndex = 0;
@@ -369,5 +397,13 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         }
 
         return false;
+    }
+
+    private static ID3D11ComputeShader CreateShaderAndDisposeBlob(ID3D11Device device, Blob codeBlob)
+    {
+        using (codeBlob)
+        {
+            return device.CreateComputeShader(codeBlob.AsBytes());
+        }
     }
 }

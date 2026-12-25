@@ -32,6 +32,8 @@ public sealed class DashboardWindow : Window
     private readonly MemoryStream?[] _pinnedStreams = new MemoryStream?[12];
     private int _pinCursor;
     private readonly object _pinLock = new();
+    private bool _isClosing;
+    private bool _suspendIntended;
 
     public bool AllowTrueClose
     {
@@ -370,7 +372,11 @@ public sealed class DashboardWindow : Window
             Directory.CreateDirectory(_webViewCacheDir);
             var opts = new CoreWebView2EnvironmentOptions("--disable-background-networking --no-pings --disable-sync --disable-component-update --disable-features=Translate,msEdgeAccountConsistency");
             var env = await CoreWebView2Environment.CreateAsync(null, _webViewCacheDir, opts).ConfigureAwait(true);
+            if (_isClosing)
+                return;
             await _webView.EnsureCoreWebView2Async(env).ConfigureAwait(true);
+            if (_isClosing)
+                return;
 
             var core = _webView.CoreWebView2;
             core.Settings.AreDefaultContextMenusEnabled = false;
@@ -529,8 +535,8 @@ public sealed class DashboardWindow : Window
             {
                 using var doc = JsonDocument.Parse(rawMsg);
                 var root = doc.RootElement;
-                if (root.TryGetProperty("id", out var idProp))
-                    reqId = idProp.GetInt64();
+                if (root.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.Number && idProp.TryGetInt64(out var parsedId))
+                    reqId = parsedId;
                 string method = root.TryGetProperty("method", out var mProp) ? (mProp.GetString() ?? "GET") : "GET";
                 string url = root.TryGetProperty("url", out var uProp) ? (uProp.GetString() ?? "/api/live") : "/api/live";
                 string body = root.TryGetProperty("body", out var bProp) ? (bProp.GetString() ?? "") : "";
@@ -565,6 +571,7 @@ public sealed class DashboardWindow : Window
 
     public void SuspendForBackground(bool suspendRenderer)
     {
+        _suspendIntended = suspendRenderer;
         ClearPinnedStreams();
         if (!IsWebViewReady || _webView.CoreWebView2 == null)
             return;
@@ -583,6 +590,7 @@ public sealed class DashboardWindow : Window
 
     public void ResumeFromBackground()
     {
+        _suspendIntended = false;
         _onVisibilityChanged?.Invoke(true);
         if (!IsWebViewReady || _webView.CoreWebView2 == null)
             return;
@@ -608,6 +616,10 @@ public sealed class DashboardWindow : Window
             if (core != null)
             {
                 await core.TrySuspendAsync().ConfigureAwait(true);
+                if (!_suspendIntended && !_isClosing)
+                {
+                    core.Resume();
+                }
             }
         }
         catch { }
@@ -654,6 +666,8 @@ public sealed class DashboardWindow : Window
 
         if (path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
         {
+            string method = e.Request.Method;
+            string pathAndQuery = uri.PathAndQuery;
             string body = "";
             if (e.Request.Content != null)
             {
@@ -661,13 +675,44 @@ public sealed class DashboardWindow : Window
                 body = sr.ReadToEnd();
             }
 
-            var (statusCode, json) = _apiRouter.HandleInMemoryApi(e.Request.Method, uri.PathAndQuery, body);
-            var respBytes = Encoding.UTF8.GetBytes(json);
-            e.Response = env.CreateWebResourceResponse(
-                CreatePinnedStream(respBytes),
-                statusCode,
-                statusCode == 200 ? "OK" : "Error",
-                "Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store");
+            var deferral = e.GetDeferral();
+            _ = Task.Run(() =>
+            {
+                int statusCode = 500;
+                string json = "{\"error\":\"Internal error\"}";
+                try
+                {
+                    (statusCode, json) = _apiRouter.HandleInMemoryApi(method, pathAndQuery, body);
+                }
+                catch (Exception ex)
+                {
+                    json = JsonSerializer.Serialize(new
+                    {
+                        error = ex.Message
+                    });
+                }
+
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    try
+                    {
+                        if (!_isClosing)
+                        {
+                            var respBytes = Encoding.UTF8.GetBytes(json);
+                            e.Response = env.CreateWebResourceResponse(
+                                CreatePinnedStream(respBytes),
+                                statusCode,
+                                statusCode == 200 ? "OK" : "Error",
+                                "Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store");
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        deferral.Complete();
+                    }
+                });
+            });
             return;
         }
 
@@ -702,11 +747,16 @@ public sealed class DashboardWindow : Window
         if (filePath != null && File.Exists(filePath))
         {
             var bytes = File.ReadAllBytes(filePath);
+            string headers = $"Content-Type: {contentType}\r\nCache-Control: no-store";
+            if (contentType.StartsWith("text/html", StringComparison.Ordinal))
+            {
+                headers += "\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'";
+            }
             e.Response = env.CreateWebResourceResponse(
                 CreatePinnedStream(bytes),
                 200,
                 "OK",
-                $"Content-Type: {contentType}\r\nCache-Control: no-store");
+                headers);
         }
         else
         {
@@ -728,6 +778,17 @@ public sealed class DashboardWindow : Window
             return;
         }
 
+        _isClosing = true;
+        try
+        {
+            if (_webView.CoreWebView2 != null)
+            {
+                _webView.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
+                _webView.CoreWebView2.WebResourceRequested -= OnWebResourceRequested;
+            }
+        }
+        catch { }
+        ClearPinnedStreams();
         try
         {
             _webView.Dispose();

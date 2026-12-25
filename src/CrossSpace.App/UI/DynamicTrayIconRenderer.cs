@@ -54,7 +54,8 @@ public static class DynamicTrayIconRenderer
         IntPtr rawHicon = bmp.GetHicon();
         try
         {
-            return (Icon)Icon.FromHandle(rawHicon).Clone();
+            using var tmp = Icon.FromHandle(rawHicon);
+            return (Icon)tmp.Clone();
         }
         finally
         {

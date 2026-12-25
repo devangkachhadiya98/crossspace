@@ -115,7 +115,8 @@ public static class MemoryOptimizer
         IntPtr hToken = IntPtr.Zero;
         try
         {
-            if (!OpenProcessToken(Process.GetCurrentProcess().Handle, 0x0020 | 0x0008, out hToken))
+            using var curProc = Process.GetCurrentProcess();
+            if (!OpenProcessToken(curProc.Handle, 0x0020 | 0x0008, out hToken))
                 return false;
             if (!LookupPrivilegeValue(null, "SeProfileSingleProcessPrivilege", out long luid))
                 return false;
@@ -126,7 +127,7 @@ public static class MemoryOptimizer
                 Luid = luid,
                 Attributes = 0x00000002
             };
-            AdjustTokenPrivileges(hToken, false, ref tp, Marshal.SizeOf<TOKEN_PRIVILEGES>(), IntPtr.Zero, IntPtr.Zero);
+            AdjustTokenPrivileges(hToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
 
             int cmdPurgeStandby = 4;
             int status = NtSetSystemInformation(80, ref cmdPurgeStandby, sizeof(int));

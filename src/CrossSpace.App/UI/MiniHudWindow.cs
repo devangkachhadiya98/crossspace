@@ -233,10 +233,19 @@ public sealed class MiniHudWindow : Window
                 targetTop = Math.Max(work.Top + 10, work.Bottom - h - 14);
                 break;
             case "custom":
-                if (_cfg.HudCustomX >= 0 && _cfg.HudCustomY >= 0)
+                if (_cfg.HudCustomX != -1 && _cfg.HudCustomY != -1)
                 {
                     targetLeft = _cfg.HudCustomX;
                     targetTop = _cfg.HudCustomY;
+                    double vsLeft = SystemParameters.VirtualScreenLeft;
+                    double vsTop = SystemParameters.VirtualScreenTop;
+                    double vsRight = vsLeft + SystemParameters.VirtualScreenWidth;
+                    double vsBottom = vsTop + SystemParameters.VirtualScreenHeight;
+                    double vMaxLeft = Math.Max(vsLeft + 4, vsRight - w - 4);
+                    double vMaxTop = Math.Max(vsTop + 4, vsBottom - h - 4);
+                    Left = Math.Clamp(targetLeft, vsLeft + 4, vMaxLeft);
+                    Top = Math.Clamp(targetTop, vsTop + 4, vMaxTop);
+                    return;
                 }
                 else
                 {
@@ -300,7 +309,7 @@ public sealed class MiniHudWindow : Window
 
         byte bgAlpha = (byte)Math.Clamp(Math.Round(_cfg.MiniHudOpacity * 255.0), 55, 255);
 
-        return style switch
+        var pal = style switch
         {
             "neon_pulse" => new HudPalette(
                 new LinearGradientBrush(
@@ -372,6 +381,11 @@ public sealed class MiniHudWindow : Window
                 System.Windows.Media.Color.FromArgb(145, 7, 11, 20),
                 false)
         };
+        if (pal.CardBg.CanFreeze)
+            pal.CardBg.Freeze();
+        if (pal.BorderBrush.CanFreeze)
+            pal.BorderBrush.Freeze();
+        return pal;
     }
 
     private double ToUnitTemp(double c) => _cfg.TempUnit == "F" ? (c * 9.0 / 5.0 + 32.0) : c;
@@ -460,21 +474,29 @@ public sealed class MiniHudWindow : Window
             AddSeg("CPU", string.Join(" | ", cpuParts), TempColor(s.CpuTempC, 83, 92, pal.AccentCpu));
 
         var gpuParts = new List<string>();
+        bool isGpuD3 = string.Equals(s.GpuPState, "D3 Sleep", StringComparison.OrdinalIgnoreCase);
         double dGpuPct = ResolveDiscreteGpuLoad(s);
         bool hasGpuTemp = _cfg.HudShowGpuTemp && s.GpuTempC > 1;
         bool hasFanRpm = s.CpuFanRpm > 0 || s.GpuFanRpm > 0;
-        if (hasGpuTemp)
-            gpuParts.Add(string.Create(Inv, $"{ToUnitTemp(s.GpuTempC):F0}{TempUnitStr}"));
-        if (_cfg.HudShowGpuLoad)
-            gpuParts.Add(string.Create(Inv, $"{dGpuPct:F0}%"));
-        if (_cfg.HudShowGpuClock && s.GpuClockMhz > 0)
-            gpuParts.Add(string.Create(Inv, $"{s.GpuClockMhz:F0}MHz"));
-        if (_cfg.HudShowGpuPower && s.GpuPowerW > 0)
-            gpuParts.Add(string.Create(Inv, $"{s.GpuPowerW:F0}W"));
-        if (_cfg.HudShowGpuVram && s.GpuVramTotalMb > 0)
-            gpuParts.Add(string.Create(Inv, $"{s.GpuVramUsedMb / 1024.0:F1}G"));
+        if (isGpuD3)
+        {
+            gpuParts.Add("D3 Sleep");
+        }
+        else
+        {
+            if (hasGpuTemp)
+                gpuParts.Add(string.Create(Inv, $"{ToUnitTemp(s.GpuTempC):F0}{TempUnitStr}"));
+            if (_cfg.HudShowGpuLoad)
+                gpuParts.Add(string.Create(Inv, $"{dGpuPct:F0}%"));
+            if (_cfg.HudShowGpuClock && s.GpuClockMhz > 0)
+                gpuParts.Add(string.Create(Inv, $"{s.GpuClockMhz:F0}MHz"));
+            if (_cfg.HudShowGpuPower && s.GpuPowerW > 0)
+                gpuParts.Add(string.Create(Inv, $"{s.GpuPowerW:F0}W"));
+            if (_cfg.HudShowGpuVram && s.GpuVramTotalMb > 0)
+                gpuParts.Add(string.Create(Inv, $"{s.GpuVramUsedMb / 1024.0:F1}G"));
+        }
         if (gpuParts.Count > 0)
-            AddSeg("GPU", string.Join(" | ", gpuParts), hasGpuTemp ? TempColor(s.GpuTempC, 76, 84, pal.AccentGpu) : pal.AccentGpu);
+            AddSeg("GPU", string.Join(" | ", gpuParts), isGpuD3 ? pal.TextMuted : (hasGpuTemp ? TempColor(s.GpuTempC, 76, 84, pal.AccentGpu) : pal.AccentGpu));
 
         if (_cfg.HudShowFans && hasFanRpm)
         {
@@ -536,23 +558,31 @@ public sealed class MiniHudWindow : Window
             AddMetricRow("CPU", pri, string.Join(" | ", sec), s.CpuTempC, TempColor(s.CpuTempC, 83, 92, pal.AccentCpu));
         }
 
-        if ((_cfg.HudShowGpuTemp && s.GpuTempC > 1) || _cfg.HudShowGpuLoad || (_cfg.HudShowGpuClock && s.GpuClockMhz > 0) || (_cfg.HudShowGpuPower && s.GpuPowerW > 0))
+        bool isGpuD3Compact = string.Equals(s.GpuPState, "D3 Sleep", StringComparison.OrdinalIgnoreCase);
+        if (isGpuD3Compact || (_cfg.HudShowGpuTemp && s.GpuTempC > 1) || _cfg.HudShowGpuLoad || (_cfg.HudShowGpuClock && s.GpuClockMhz > 0) || (_cfg.HudShowGpuPower && s.GpuPowerW > 0))
         {
-            double dGpuPct = ResolveDiscreteGpuLoad(s);
-            bool hasGpuTemp = _cfg.HudShowGpuTemp && s.GpuTempC > 1;
-            string pri = hasGpuTemp ? string.Create(Inv, $"{ToUnitTemp(s.GpuTempC):F1}{TempUnitStr}") : string.Create(Inv, $"{dGpuPct:F0}%");
-            var sec = new List<string>();
-            if (_cfg.HudShowGpuLoad && hasGpuTemp)
-                sec.Add(string.Create(Inv, $"{dGpuPct:F0}%"));
-            if (_cfg.HudShowGpuClock && s.GpuClockMhz > 0)
-                sec.Add(string.Create(Inv, $"{s.GpuClockMhz:F0} MHz"));
-            if (_cfg.HudShowGpuPower && s.GpuPowerW > 0)
-                sec.Add(string.Create(Inv, $"{s.GpuPowerW:F1}W"));
-            if (_cfg.HudShowGpuVram && s.GpuVramTotalMb > 0)
-                sec.Add(string.Create(Inv, $"{s.GpuVramUsedMb / 1024.0:F1}GB"));
-            double barPct = hasGpuTemp ? (s.GpuTempC / 90.0) * 100.0 : dGpuPct;
-            var barColor = hasGpuTemp ? TempColor(s.GpuTempC, 76, 84, pal.AccentGpu) : pal.AccentGpu;
-            AddMetricRow("GPU", pri, string.Join(" | ", sec), barPct, barColor);
+            if (isGpuD3Compact)
+            {
+                AddMetricRow("GPU", "D3 Sleep", "RTD3 0W", 0, pal.TextMuted);
+            }
+            else
+            {
+                double dGpuPct = ResolveDiscreteGpuLoad(s);
+                bool hasGpuTemp = _cfg.HudShowGpuTemp && s.GpuTempC > 1;
+                string pri = hasGpuTemp ? string.Create(Inv, $"{ToUnitTemp(s.GpuTempC):F1}{TempUnitStr}") : string.Create(Inv, $"{dGpuPct:F0}%");
+                var sec = new List<string>();
+                if (_cfg.HudShowGpuLoad && hasGpuTemp)
+                    sec.Add(string.Create(Inv, $"{dGpuPct:F0}%"));
+                if (_cfg.HudShowGpuClock && s.GpuClockMhz > 0)
+                    sec.Add(string.Create(Inv, $"{s.GpuClockMhz:F0} MHz"));
+                if (_cfg.HudShowGpuPower && s.GpuPowerW > 0)
+                    sec.Add(string.Create(Inv, $"{s.GpuPowerW:F1}W"));
+                if (_cfg.HudShowGpuVram && s.GpuVramTotalMb > 0)
+                    sec.Add(string.Create(Inv, $"{s.GpuVramUsedMb / 1024.0:F1}GB"));
+                double barPct = hasGpuTemp ? (s.GpuTempC / 90.0) * 100.0 : dGpuPct;
+                var barColor = hasGpuTemp ? TempColor(s.GpuTempC, 76, 84, pal.AccentGpu) : pal.AccentGpu;
+                AddMetricRow("GPU", pri, string.Join(" | ", sec), barPct, barColor);
+            }
         }
 
         AppendExtraTelemetryRows(root, s, pal);
@@ -601,26 +631,35 @@ public sealed class MiniHudWindow : Window
 
             if (showGpuTile)
             {
-                bool hasGpuTemp = _cfg.HudShowGpuTemp && s.GpuTempC > 1;
-                var gpuColor = hasGpuTemp ? TempColor(s.GpuTempC, 76, 84, pal.AccentGpu) : pal.AccentGpu;
-                double dGpuPct = ResolveDiscreteGpuLoad(s);
-                string mainVal = hasGpuTemp ? string.Create(Inv, $"{ToUnitTemp(s.GpuTempC):F0}°") : string.Create(Inv, $"{dGpuPct:F0}%");
-                string subVal = (_cfg.HudShowGpuLoad && hasGpuTemp)
-                    ? string.Create(Inv, $"{dGpuPct:F0}%")
-                    : (_cfg.HudShowGpuPower && s.GpuPowerW > 0 ? string.Create(Inv, $"{s.GpuPowerW:F0}W") : (hasGpuTemp ? "GPU" : "LOAD"));
+                bool isGpuD3Hex = string.Equals(s.GpuPState, "D3 Sleep", StringComparison.OrdinalIgnoreCase);
+                if (isGpuD3Hex)
+                {
+                    var d3Meta = new List<string> { "RTD3 0W", "Suspended" };
+                    hexGrid.Children.Add(BuildHexGaugeTile("GPU", "D3", "SLEEP", d3Meta, 0, pal.TextMuted, pal, expandedMode));
+                }
+                else
+                {
+                    bool hasGpuTemp = _cfg.HudShowGpuTemp && s.GpuTempC > 1;
+                    var gpuColor = hasGpuTemp ? TempColor(s.GpuTempC, 76, 84, pal.AccentGpu) : pal.AccentGpu;
+                    double dGpuPct = ResolveDiscreteGpuLoad(s);
+                    string mainVal = hasGpuTemp ? string.Create(Inv, $"{ToUnitTemp(s.GpuTempC):F0}°") : string.Create(Inv, $"{dGpuPct:F0}%");
+                    string subVal = (_cfg.HudShowGpuLoad && hasGpuTemp)
+                        ? string.Create(Inv, $"{dGpuPct:F0}%")
+                        : (_cfg.HudShowGpuPower && s.GpuPowerW > 0 ? string.Create(Inv, $"{s.GpuPowerW:F0}W") : (hasGpuTemp ? "GPU" : "LOAD"));
 
-                var metaLines = new List<string>();
-                if (_cfg.HudShowGpuPower && s.GpuPowerW > 0)
-                    metaLines.Add(string.Create(Inv, $"{s.GpuPowerW:F1} W"));
-                if (_cfg.HudShowGpuClock && s.GpuClockMhz > 0)
-                    metaLines.Add(string.Create(Inv, $"{s.GpuClockMhz:F0} MHz"));
-                else if (_cfg.HudShowGpuVram && s.GpuVramTotalMb > 0)
-                    metaLines.Add(string.Create(Inv, $"{s.GpuVramUsedMb:F0} MB"));
-                else if (s.GpuVramTotalMb > 0)
-                    metaLines.Add(s.GpuPState);
+                    var metaLines = new List<string>();
+                    if (_cfg.HudShowGpuPower && s.GpuPowerW > 0)
+                        metaLines.Add(string.Create(Inv, $"{s.GpuPowerW:F1} W"));
+                    if (_cfg.HudShowGpuClock && s.GpuClockMhz > 0)
+                        metaLines.Add(string.Create(Inv, $"{s.GpuClockMhz:F0} MHz"));
+                    else if (_cfg.HudShowGpuVram && s.GpuVramTotalMb > 0)
+                        metaLines.Add(string.Create(Inv, $"{s.GpuVramUsedMb:F0} MB"));
+                    else if (s.GpuVramTotalMb > 0)
+                        metaLines.Add(s.GpuPState);
 
-                double hexPct = hasGpuTemp ? (s.GpuTempC / 90.0) * 100.0 : dGpuPct;
-                hexGrid.Children.Add(BuildHexGaugeTile("GPU", mainVal, subVal, metaLines, hexPct, gpuColor, pal, expandedMode));
+                    double hexPct = hasGpuTemp ? (s.GpuTempC / 90.0) * 100.0 : dGpuPct;
+                    hexGrid.Children.Add(BuildHexGaugeTile("GPU", mainVal, subVal, metaLines, hexPct, gpuColor, pal, expandedMode));
+                }
             }
 
             root.Children.Add(hexGrid);
@@ -801,27 +840,46 @@ public sealed class MiniHudWindow : Window
             double w = canvas.Width;
             double h = canvas.Height;
             var cpuPts = new PointCollection();
-            var gpuPts = new PointCollection();
+            var gpuStroke = new SolidColorBrush(pal.AccentGpu);
+            gpuStroke.Freeze();
+            var gpuRun = new PointCollection();
             int n = _sparkHistory.Count;
+            void FlushGpuRun()
+            {
+                if (gpuRun.Count >= 2)
+                {
+                    canvas.Children.Add(new Polyline
+                    {
+                        Points = gpuRun,
+                        Stroke = gpuStroke,
+                        StrokeThickness = 1.5,
+                        Opacity = 0.85
+                    });
+                }
+                gpuRun = new PointCollection();
+            }
             for (int i = 0; i < n; i++)
             {
                 double x = (i / (double)Math.Max(1, n - 1)) * w;
                 double cy = h - Math.Clamp((_sparkHistory[i].CpuT - 30.0) / 70.0, 0.05, 0.96) * h;
-                double gy = h - Math.Clamp((_sparkHistory[i].GpuT - 25.0) / 70.0, 0.05, 0.96) * h;
                 cpuPts.Add(new System.Windows.Point(x, cy));
-                gpuPts.Add(new System.Windows.Point(x, gy));
+                if (_sparkHistory[i].GpuT > 1)
+                {
+                    double gy = h - Math.Clamp((_sparkHistory[i].GpuT - 25.0) / 70.0, 0.05, 0.96) * h;
+                    gpuRun.Add(new System.Windows.Point(x, gy));
+                }
+                else
+                {
+                    FlushGpuRun();
+                }
             }
-            canvas.Children.Add(new Polyline
-            {
-                Points = gpuPts,
-                Stroke = new SolidColorBrush(pal.AccentGpu),
-                StrokeThickness = 1.5,
-                Opacity = 0.85
-            });
+            FlushGpuRun();
+            var cpuStroke = new SolidColorBrush(pal.AccentCpu);
+            cpuStroke.Freeze();
             canvas.Children.Add(new Polyline
             {
                 Points = cpuPts,
-                Stroke = new SolidColorBrush(pal.AccentCpu),
+                Stroke = cpuStroke,
                 StrokeThickness = 1.8
             });
         }
