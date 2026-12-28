@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 240" width="840" height="240" role="img" aria-label="CrossSpace zero-port hardware telemetry architecture">
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#2563EB" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#0D9488" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <linearGradient id="core-grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+    <filter id="sh" x="-6%" y="-6%" width="112%" height="118%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <!-- Connectors -->
+    <path d="M 210 112 L 242 112" fill="none" stroke="#2563EB" stroke-width="2" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)"/>
+    <text x="226" y="100" text-anchor="middle" font-size="11" font-weight="500" fill="#57606A">IPC</text>
+
+    <path d="M 432 112 L 464 112" fill="none" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <text x="448" y="100" text-anchor="middle" font-size="11" font-weight="500" fill="#57606A">feeds</text>
+
+    <path d="M 654 112 L 686 112" fill="none" stroke="#0D9488" stroke-width="2" marker-end="url(#arrow-teal)"/>
+    <text x="670" y="100" text-anchor="middle" font-size="11" font-weight="500" fill="#57606A">writes</text>
+
+    <!-- Card 1: WebView2 UI -->
+    <g filter="url(#sh)">
+      <rect x="18" y="24" width="188" height="174" rx="14" fill="#FFFFFF" stroke="#D0D7DE" stroke-width="1.2"/>
+      <path d="M 32 24 H 192 A 14 14 0 0 1 206 38 V 30 H 18 V 38 A 14 14 0 0 1 32 24 Z" fill="#2563EB"/>
+      <text x="32" y="54" font-size="14" font-weight="700" fill="#0F172A">WebView2 UI</text>
+      <text x="32" y="73" font-size="11.5" fill="#57606A">https://crossspace.local</text>
+
+      <rect x="32" y="88" width="160" height="25" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="42" y="105" font-size="11.5" fill="#1E293B">HTML5 / Canvas Charts</text>
+      <rect x="32" y="120" width="160" height="25" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="42" y="137" font-size="11.5" fill="#1E293B">Cooling Curve Editor</text>
+      <rect x="32" y="152" width="160" height="25" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="42" y="169" font-size="11.5" fill="#1E293B">Zero Open TCP Ports</text>
+    </g>
+
+    <!-- Card 2: CrossSpace.App -->
+    <g filter="url(#sh)">
+      <rect x="246" y="24" width="182" height="174" rx="14" fill="#FFFFFF" stroke="#D0D7DE" stroke-width="1.2"/>
+      <path d="M 260 24 H 414 A 14 14 0 0 1 428 38 V 30 H 246 V 38 A 14 14 0 0 1 260 24 Z" fill="#2563EB"/>
+      <text x="260" y="54" font-size="14" font-weight="700" fill="#0F172A">CrossSpace.App</text>
+      <text x="260" y="73" font-size="11.5" fill="#57606A">WPF · Hardware Host</text>
+
+      <rect x="260" y="88" width="154" height="25" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="270" y="105" font-size="11.5" fill="#1E293B">PawnIO (No WinRing0)</text>
+      <rect x="260" y="120" width="154" height="25" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="270" y="137" font-size="11.5" fill="#1E293B">AVX2 / D3D11 Stress</text>
+      <rect x="260" y="152" width="154" height="25" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="270" y="169" font-size="11.5" fill="#1E293B">Tray Icon &amp; Mini HUD</text>
+    </g>
+
+    <!-- Card 3: CrossSpace.Core -->
+    <g filter="url(#sh)">
+      <rect x="468" y="18" width="182" height="186" rx="14" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.6"/>
+      <path d="M 482 18 H 636 A 14 14 0 0 1 650 32 V 25 H 468 V 32 A 14 14 0 0 1 482 18 Z" fill="url(#core-grad)"/>
+      <text x="482" y="50" font-size="14" font-weight="700" fill="#0F172A">CrossSpace.Core</text>
+      <text x="482" y="69" font-size="11.5" fill="#57606A">Platform-neutral · .NET 9</text>
+
+      <rect x="482" y="84" width="154" height="25" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="492" y="101" font-size="11.5" fill="#1E293B">Health &amp; Drift Math</text>
+      <rect x="482" y="116" width="154" height="25" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="492" y="133" font-size="11.5" fill="#1E293B">FanCurveMath + Guard</text>
+      <rect x="482" y="148" width="154" height="25" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="492" y="165" font-size="11.5" fill="#1E293B">69 xUnit CI Tests</text>
+
+      <text x="559" y="193" text-anchor="middle" font-size="11" font-weight="600" fill="#0D9488">Linux &amp; Docker tested</text>
+    </g>
+
+    <!-- Card 4: SQLite WAL -->
+    <g filter="url(#sh)">
+      <rect x="690" y="34" width="132" height="154" rx="14" fill="#FFFFFF" stroke="#D0D7DE" stroke-width="1.2"/>
+      <path d="M 704 34 H 808 A 14 14 0 0 1 822 48 V 40 H 690 V 48 A 14 14 0 0 1 704 34 Z" fill="#0D9488"/>
+      <text x="756" y="65" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0F172A">SQLite WAL</text>
+      <text x="756" y="83" text-anchor="middle" font-size="11.5" fill="#57606A">Local Store</text>
+
+      <rect x="703" y="98" width="106" height="24" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="756" y="114" text-anchor="middle" font-size="11.5" fill="#1E293B">1s Live Ring</text>
+      <rect x="703" y="128" width="106" height="24" rx="6" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="756" y="144" text-anchor="middle" font-size="11.5" fill="#1E293B">1m / 1h Rollups</text>
+      <rect x="703" y="158" width="106" height="20" rx="5" fill="#F6F8FA" stroke="#E2E8F0" stroke-width="1"/>
+      <text x="756" y="172" text-anchor="middle" font-size="11" fill="#57606A">Portable flag</text>
+    </g>
+
+    <text x="420" y="229" text-anchor="middle" font-size="11.5" fill="#64748B">Virtual host mapping serves the dashboard entirely in-process with zero listening sockets</text>
+  </g>
+</svg>
