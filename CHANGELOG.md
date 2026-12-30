@@ -5,6 +5,15 @@ All notable changes to **CrossSpace** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-30
+
+### Improved
+- **Live iGPU Telemetry During dGPU D3 Sleep:** On hybrid dual-GPU systems, the Overview GPU card, Live Stage Strip, and Mini-HUD now display active integrated GPU telemetry (hex gauge utilization %, 3D/Video engine breakdown, shared memory, and last-known dGPU session min/max) while the discrete NVIDIA GPU remains in RTD3 D3 Sleep (0W) without waking it.
+
+### Fixed
+- **GPU Temperature Averages During D3 Sleep:** Excluded RTD3 D3 Sleep (`<= 10 °C`) samples from `ComputeWindowSummary` GPU temperature averages/P95 and 1-minute/1-hour rollup averages so sleeping dGPU intervals no longer pull averages below ambient.
+- **Ambient-Adjusted Thermal Resistance (`°C/W`):** Switched CPU and GPU thermal resistance across A/B Comparison and Diagnostics from raw `T / P` (`> 8 W`) to power-weighted `ΔT / P` (`max(0, T - 25 °C) / P` for loads `>= 12 W`) so lighter workloads no longer inflate `°C/W`.
+
 ## [1.0.1] - 2026-12-25
 
 ### Fixed & Improved

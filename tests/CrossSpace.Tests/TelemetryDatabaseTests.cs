@@ -255,6 +255,43 @@ public sealed class TelemetryDatabaseTests : IDisposable
     }
 
     [Fact]
+    public void ComputeWindowSummaryExcludesD3SleepZeroGpuReadings()
+    {
+        long t0 = 1_700_000_000_000L;
+        _db.InsertSample(new TelemetrySample { Ts = t0, CpuTempC = 60, GpuTempC = 50, WindowsPowerPlan = "Balanced" }, 0);
+        _db.InsertSample(new TelemetrySample { Ts = t0 + 2000, CpuTempC = 55, GpuTempC = 0, WindowsPowerPlan = "Balanced" }, 0);
+        _db.InsertSample(new TelemetrySample { Ts = t0 + 4000, CpuTempC = 62, GpuTempC = 54, WindowsPowerPlan = "Balanced" }, 0);
+        _db.InsertSample(new TelemetrySample { Ts = t0 + 6000, CpuTempC = 54, GpuTempC = 0, WindowsPowerPlan = "Balanced" }, 0);
+
+        var mixed = _db.ComputeWindowSummary(t0, t0 + 7000, "Mixed D3", 2000);
+        Assert.Equal(4, mixed.SampleCount);
+        Assert.Equal(52.0, mixed.AvgGpuC);
+        Assert.Equal(54.0, mixed.MaxGpuC);
+
+        long tSleep = t0 + 60_000L;
+        _db.InsertSample(new TelemetrySample { Ts = tSleep, CpuTempC = 50, GpuTempC = 0, WindowsPowerPlan = "Balanced" }, 0);
+        _db.InsertSample(new TelemetrySample { Ts = tSleep + 2000, CpuTempC = 48, GpuTempC = 0, WindowsPowerPlan = "Balanced" }, 0);
+
+        var sleepOnly = _db.ComputeWindowSummary(tSleep, tSleep + 3000, "Sleep Only", 2000);
+        Assert.Equal(0.0, sleepOnly.AvgGpuC);
+    }
+
+    [Fact]
+    public void ComputeWindowSummaryThermalResistanceUsesAmbientDeltaOverPower()
+    {
+        long t0 = 1_700_000_000_000L;
+        _db.InsertSample(new TelemetrySample { Ts = t0, CpuTempC = 55.0, CpuPowerW = 20.0, WindowsPowerPlan = "Balanced" }, 0);
+        var winA = _db.ComputeWindowSummary(t0, t0 + 1000, "Light Load", 2000);
+
+        long t1 = t0 + 60_000L;
+        _db.InsertSample(new TelemetrySample { Ts = t1, CpuTempC = 92.5, CpuPowerW = 45.0, WindowsPowerPlan = "High Performance" }, 0);
+        var winB = _db.ComputeWindowSummary(t1, t1 + 1000, "Heavy Load", 2000);
+
+        Assert.Equal(1.50, winA.AvgCpuCPerWatt);
+        Assert.Equal(1.50, winB.AvgCpuCPerWatt);
+    }
+
+    [Fact]
     public void ExportCsvNeutralizesFormulaInjectionAndEscapesRfc4180()
     {
         long t0 = 1_700_000_000_000L;

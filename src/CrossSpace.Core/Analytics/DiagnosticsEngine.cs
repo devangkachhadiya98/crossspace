@@ -11,6 +11,9 @@ namespace CrossSpace.Core.Analytics;
 /// </summary>
 public sealed class DiagnosticsEngine
 {
+    private const double AmbientRefC = 25.0;
+    private const double MinThermalPowerW = 12.0;
+
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     private readonly TelemetryDatabase _db;
     private readonly Func<HardwareIdentity> _getIdentity;
@@ -80,10 +83,10 @@ public sealed class DiagnosticsEngine
             long idleGpuN = 0;
             double loadClkSum = 0;
             long loadClkN = 0;
-            double cpuCwSum = 0;
-            long cpuCwN = 0;
-            double gpuCwSum = 0;
-            long gpuCwN = 0;
+            double cpuDeltaTSum = 0;
+            double cpuPwrSum = 0;
+            double gpuDeltaTSum = 0;
+            double gpuPwrSum = 0;
 
             long lastHeavyLoadTs = 0;
             int benchIdx = 0;
@@ -160,15 +163,15 @@ public sealed class DiagnosticsEngine
                     idleGpuSum += gt;
                     idleGpuN++;
                 }
-                if (cp > 8.0)
+                if (cp >= MinThermalPowerW)
                 {
-                    cpuCwSum += ct / cp;
-                    cpuCwN++;
+                    cpuDeltaTSum += Math.Max(0.0, ct - AmbientRefC);
+                    cpuPwrSum += cp;
                 }
-                if (gp > 12.0 && gt > 10)
+                if (gp >= MinThermalPowerW && gt > 10)
                 {
-                    gpuCwSum += gt / gp;
-                    gpuCwN++;
+                    gpuDeltaTSum += Math.Max(0.0, gt - AmbientRefC);
+                    gpuPwrSum += gp;
                 }
 
                 var key = (wp, mp);
@@ -235,8 +238,8 @@ public sealed class DiagnosticsEngine
                 report.LoadCpuBaselineC = Math.Round(loadCpuN >= 3 ? Math.Max(report.IdleCpuBaselineC, loadCpuSum / loadCpuN) : Math.Max(report.IdleCpuBaselineC, allAvgCpu), 1);
                 report.IdleGpuBaselineC = Math.Round(idleGpuN > 0 ? idleGpuSum / idleGpuN : 0, 1);
                 report.SustainedLoadClockGhz = Math.Round((loadClkN > 0 ? loadClkSum / loadClkN : 0) / 1000.0, 2);
-                report.AvgCpuCPerWatt = Math.Round(cpuCwN > 0 ? cpuCwSum / cpuCwN : 0, 2);
-                report.AvgGpuCPerWatt = Math.Round(gpuCwN > 0 ? gpuCwSum / gpuCwN : 0, 2);
+                report.AvgCpuCPerWatt = Math.Round(cpuPwrSum > 0 ? cpuDeltaTSum / cpuPwrSum : 0, 2);
+                report.AvgGpuCPerWatt = Math.Round(gpuPwrSum > 0 ? gpuDeltaTSum / gpuPwrSum : 0, 2);
             }
 
             double secPerSample = Math.Max(0.5, samplingIntervalMs / 1000.0);
@@ -410,7 +413,7 @@ public sealed class DiagnosticsEngine
         cmd.Parameters.AddWithValue("$t", toTs);
 
         long cnt = 0, gpuCnt = 0, cwCnt = 0;
-        double cpuSum = 0, gpuSum = 0, cwSum = 0;
+        double cpuSum = 0, gpuSum = 0, cwDeltaTSum = 0, cwPowerSum = 0;
         int benchIdx = 0;
 
         using var r = cmd.ExecuteReader();
@@ -436,9 +439,10 @@ public sealed class DiagnosticsEngine
                 gpuSum += gt;
                 gpuCnt++;
             }
-            if (cp > 8.0)
+            if (cp >= MinThermalPowerW)
             {
-                cwSum += ct / cp;
+                cwDeltaTSum += Math.Max(0.0, ct - AmbientRefC);
+                cwPowerSum += cp;
                 cwCnt++;
             }
         }
@@ -448,7 +452,7 @@ public sealed class DiagnosticsEngine
             cnt > 0 ? cpuSum / cnt : 0,
             gpuCnt > 0 ? gpuSum / gpuCnt : 0,
             gpuCnt,
-            cwCnt > 0 ? cwSum / cwCnt : 0,
+            cwPowerSum > 0 ? cwDeltaTSum / cwPowerSum : 0,
             cwCnt);
     }
 

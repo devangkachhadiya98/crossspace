@@ -478,7 +478,12 @@ public sealed class MiniHudWindow : Window
         double dGpuPct = ResolveDiscreteGpuLoad(s);
         bool hasGpuTemp = _cfg.HudShowGpuTemp && s.GpuTempC > 1;
         bool hasFanRpm = s.CpuFanRpm > 0 || s.GpuFanRpm > 0;
-        if (isGpuD3)
+        bool hasIgpuLive = s.IntegratedGpuLoadPct > 0 || s.IntegratedGpuMemMb > 0;
+        if (isGpuD3 && hasIgpuLive)
+        {
+            gpuParts.Add(string.Create(Inv, $"iGPU {s.IntegratedGpuLoadPct:F0}% (dGPU 0W)"));
+        }
+        else if (isGpuD3)
         {
             gpuParts.Add("D3 Sleep");
         }
@@ -496,7 +501,7 @@ public sealed class MiniHudWindow : Window
                 gpuParts.Add(string.Create(Inv, $"{s.GpuVramUsedMb / 1024.0:F1}G"));
         }
         if (gpuParts.Count > 0)
-            AddSeg("GPU", string.Join(" | ", gpuParts), isGpuD3 ? pal.TextMuted : (hasGpuTemp ? TempColor(s.GpuTempC, 76, 84, pal.AccentGpu) : pal.AccentGpu));
+            AddSeg("GPU", string.Join(" | ", gpuParts), isGpuD3 ? (hasIgpuLive ? pal.AccentCpu : pal.TextMuted) : (hasGpuTemp ? TempColor(s.GpuTempC, 76, 84, pal.AccentGpu) : pal.AccentGpu));
 
         if (_cfg.HudShowFans && hasFanRpm)
         {
@@ -561,7 +566,11 @@ public sealed class MiniHudWindow : Window
         bool isGpuD3Compact = string.Equals(s.GpuPState, "D3 Sleep", StringComparison.OrdinalIgnoreCase);
         if (isGpuD3Compact || (_cfg.HudShowGpuTemp && s.GpuTempC > 1) || _cfg.HudShowGpuLoad || (_cfg.HudShowGpuClock && s.GpuClockMhz > 0) || (_cfg.HudShowGpuPower && s.GpuPowerW > 0))
         {
-            if (isGpuD3Compact)
+            if (isGpuD3Compact && (s.IntegratedGpuLoadPct > 0 || s.IntegratedGpuMemMb > 0))
+            {
+                AddMetricRow("GPU", string.Create(Inv, $"iGPU {s.IntegratedGpuLoadPct:F0}%"), string.Create(Inv, $"3D {s.IntegratedGpu3DPct:F0}% | {s.IntegratedGpuMemMb:F0}MB | dGPU 0W"), s.IntegratedGpuLoadPct, pal.AccentCpu);
+            }
+            else if (isGpuD3Compact)
             {
                 AddMetricRow("GPU", "D3 Sleep", "RTD3 0W", 0, pal.TextMuted);
             }
@@ -632,7 +641,12 @@ public sealed class MiniHudWindow : Window
             if (showGpuTile)
             {
                 bool isGpuD3Hex = string.Equals(s.GpuPState, "D3 Sleep", StringComparison.OrdinalIgnoreCase);
-                if (isGpuD3Hex)
+                if (isGpuD3Hex && (s.IntegratedGpuLoadPct > 0 || s.IntegratedGpuMemMb > 0))
+                {
+                    var igpuMeta = new List<string> { "dGPU Sleep 0W", string.Create(Inv, $"{s.IntegratedGpuMemMb:F0} MB Shared") };
+                    hexGrid.Children.Add(BuildHexGaugeTile("GPU", string.Create(Inv, $"{s.IntegratedGpuLoadPct:F0}%"), "iGPU", igpuMeta, s.IntegratedGpuLoadPct, pal.AccentCpu, pal, expandedMode));
+                }
+                else if (isGpuD3Hex)
                 {
                     var d3Meta = new List<string> { "RTD3 0W", "Suspended" };
                     hexGrid.Children.Add(BuildHexGaugeTile("GPU", "D3", "SLEEP", d3Meta, 0, pal.TextMuted, pal, expandedMode));

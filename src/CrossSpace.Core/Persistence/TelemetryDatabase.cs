@@ -440,7 +440,11 @@ public sealed class TelemetryDatabase : IDisposable
                 cpu_clock_avg = (cpu_clock_avg * cnt + $cc) / (cnt + 1),
                 cpu_power_avg = (cpu_power_avg * cnt + $cp) / (cnt + 1),
                 cpu_throttle_cnt = cpu_throttle_cnt + $cth,
-                gpu_temp_avg = (gpu_temp_avg * cnt + $gt) / (cnt + 1),
+                gpu_temp_avg = CASE
+                    WHEN $gt <= 10.0 THEN gpu_temp_avg
+                    WHEN gpu_temp_avg <= 10.0 THEN $gt
+                    ELSE (gpu_temp_avg * cnt + $gt) / (cnt + 1)
+                END,
                 gpu_temp_max = MAX(gpu_temp_max, $gt),
                 gpu_load_avg = (gpu_load_avg * cnt + $gl) / (cnt + 1),
                 gpu_clock_avg = (gpu_clock_avg * cnt + $gc) / (cnt + 1),
@@ -699,10 +703,13 @@ public sealed class TelemetryDatabase : IDisposable
         cmd.Parameters.AddWithValue("$f", fromTs);
         cmd.Parameters.AddWithValue("$t", toTs);
 
+        const double AmbientRefC = 25.0;
+        const double MinPowerW = 12.0;
+
         var cpuTemps = new List<double>();
         var gpuTemps = new List<double>();
-        double cSum = 0, gSum = 0, clkSum = 0, cpSum = 0, gpSum = 0, cwSum = 0;
-        int cwN = 0, over85Cnt = 0;
+        double cSum = 0, gSum = 0, clkSum = 0, cpSum = 0, gpSum = 0, cwDeltaTSum = 0, cwPowerSum = 0;
+        int over85Cnt = 0;
         long fanSum = 0;
         int fanCnt = 0;
         var planCounts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -714,16 +721,19 @@ public sealed class TelemetryDatabase : IDisposable
                 double ct = r.GetDouble(0), gt = r.GetDouble(1);
                 double cp = r.GetDouble(3);
                 cpuTemps.Add(ct);
-                gpuTemps.Add(gt);
                 cSum += ct;
-                gSum += gt;
+                if (gt > 10.0)
+                {
+                    gpuTemps.Add(gt);
+                    gSum += gt;
+                }
                 clkSum += r.GetDouble(2);
                 cpSum += cp;
                 gpSum += r.GetDouble(4);
-                if (cp > 8.0)
+                if (cp >= MinPowerW)
                 {
-                    cwSum += ct / cp;
-                    cwN++;
+                    cwDeltaTSum += Math.Max(0.0, ct - AmbientRefC);
+                    cwPowerSum += cp;
                 }
                 if (ct >= 85.0)
                     over85Cnt++;
@@ -756,6 +766,7 @@ public sealed class TelemetryDatabase : IDisposable
             rCmd.Parameters.AddWithValue("$t", toTs);
             double rMaxCpu = 0, rMaxGpu = 0;
             long totalWeight = 0;
+            long gpuWeight = 0;
             using var rr = rCmd.ExecuteReader();
             while (rr.Read())
             {
@@ -763,16 +774,20 @@ public sealed class TelemetryDatabase : IDisposable
                 double ct = rr.GetDouble(0), gt = rr.GetDouble(1);
                 double cp = rr.GetDouble(3);
                 cpuTemps.Add(ct);
-                gpuTemps.Add(gt);
                 cSum += ct * w;
-                gSum += gt * w;
+                if (gt > 10.0)
+                {
+                    gpuTemps.Add(gt);
+                    gSum += gt * w;
+                    gpuWeight += w;
+                }
                 clkSum += rr.GetDouble(2) * w;
                 cpSum += cp * w;
                 gpSum += rr.GetDouble(4) * w;
-                if (cp > 8.0)
+                if (cp >= MinPowerW)
                 {
-                    cwSum += (ct / cp) * w;
-                    cwN += w;
+                    cwDeltaTSum += Math.Max(0.0, ct - AmbientRefC) * w;
+                    cwPowerSum += cp * w;
                 }
                 if (ct >= 85.0)
                     over85Cnt += w;
@@ -804,13 +819,24 @@ public sealed class TelemetryDatabase : IDisposable
                 sum.AvgCpuC = Math.Round(cSum / totalWeight, 1);
                 sum.P95CpuC = Math.Round(cpuTemps[rp95], 1);
                 sum.MaxCpuC = Math.Round(Math.Max(cpuTemps[^1], rMaxCpu), 1);
-                sum.AvgGpuC = Math.Round(gSum / totalWeight, 1);
-                sum.P95GpuC = Math.Round(gpuTemps[rp95], 1);
-                sum.MaxGpuC = Math.Round(Math.Max(gpuTemps[^1], rMaxGpu), 1);
+                if (gpuWeight > 0 && gpuTemps.Count > 0)
+                {
+                    int rgn = gpuTemps.Count;
+                    int rgp95 = Math.Clamp((int)Math.Ceiling(rgn * 0.95) - 1, 0, rgn - 1);
+                    sum.AvgGpuC = Math.Round(gSum / gpuWeight, 1);
+                    sum.P95GpuC = Math.Round(gpuTemps[rgp95], 1);
+                    sum.MaxGpuC = Math.Round(Math.Max(gpuTemps[^1], rMaxGpu), 1);
+                }
+                else
+                {
+                    sum.AvgGpuC = 0;
+                    sum.P95GpuC = 0;
+                    sum.MaxGpuC = Math.Round(rMaxGpu, 1);
+                }
                 sum.AvgClockGhz = Math.Round((clkSum / totalWeight) / 1000.0, 2);
                 sum.AvgCpuPowerW = Math.Round(cpSum / totalWeight, 1);
                 sum.AvgGpuPowerW = Math.Round(gpSum / totalWeight, 1);
-                sum.AvgCpuCPerWatt = Math.Round(cwN > 0 ? cwSum / cwN : 0, 2);
+                sum.AvgCpuCPerWatt = Math.Round(cwPowerSum > 0 ? cwDeltaTSum / cwPowerSum : 0, 2);
                 sum.AvgFanRpm = fanCnt > 0 ? (int)Math.Round(fanSum / (double)fanCnt) : 0;
                 sum.Over85Pct = Math.Round(over85Cnt * 100.0 / totalWeight, 1);
                 sum.DominantPlans = planCounts.OrderByDescending(kv => kv.Value).First().Key;
@@ -826,13 +852,23 @@ public sealed class TelemetryDatabase : IDisposable
         sum.AvgCpuC = Math.Round(cSum / n, 1);
         sum.P95CpuC = Math.Round(cpuTemps[p95Idx], 1);
         sum.MaxCpuC = Math.Round(cpuTemps[^1], 1);
-        sum.AvgGpuC = Math.Round(gSum / n, 1);
-        sum.P95GpuC = Math.Round(gpuTemps[p95Idx], 1);
-        sum.MaxGpuC = Math.Round(gpuTemps[^1], 1);
+        if (gpuTemps.Count > 0)
+        {
+            int gP95Idx = Math.Clamp((int)Math.Ceiling(gpuTemps.Count * 0.95) - 1, 0, gpuTemps.Count - 1);
+            sum.AvgGpuC = Math.Round(gSum / gpuTemps.Count, 1);
+            sum.P95GpuC = Math.Round(gpuTemps[gP95Idx], 1);
+            sum.MaxGpuC = Math.Round(gpuTemps[^1], 1);
+        }
+        else
+        {
+            sum.AvgGpuC = 0;
+            sum.P95GpuC = 0;
+            sum.MaxGpuC = 0;
+        }
         sum.AvgClockGhz = Math.Round((clkSum / n) / 1000.0, 2);
         sum.AvgCpuPowerW = Math.Round(cpSum / n, 1);
         sum.AvgGpuPowerW = Math.Round(gpSum / n, 1);
-        sum.AvgCpuCPerWatt = Math.Round(cwN > 0 ? cwSum / cwN : 0, 2);
+        sum.AvgCpuCPerWatt = Math.Round(cwPowerSum > 0 ? cwDeltaTSum / cwPowerSum : 0, 2);
         sum.AvgFanRpm = fanCnt > 0 ? (int)Math.Round(fanSum / (double)fanCnt) : 0;
         sum.Over85Pct = Math.Round(over85Cnt * 100.0 / n, 1);
         sum.DominantPlans = planCounts.OrderByDescending(kv => kv.Value).First().Key;

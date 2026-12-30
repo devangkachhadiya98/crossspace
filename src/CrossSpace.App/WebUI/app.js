@@ -1670,7 +1670,10 @@
       }
       const isGpuD3 = c.gpuPState === 'D3 Sleep';
       const hasGpuTemp = c.gpuTempC > 1;
-      if (isGpuD3) {
+      if (isGpuD3 && id?.hasHybridDualGpu) {
+        const iLoad = (c.integratedGpuLoadPct ?? 0).toFixed(0);
+        $('stLiveGpu').textContent = pGpu > 1 ? `iGPU ${iLoad}% / dGPU Pk ${toDispTemp(pGpu).toFixed(1)} ${tempSym()}` : `iGPU ${iLoad}%`;
+      } else if (isGpuD3) {
         $('stLiveGpu').textContent = pGpu > 1 ? `D3 Sleep / Pk ${toDispTemp(pGpu).toFixed(1)} ${tempSym()}` : 'D3 Sleep';
       } else if (!hasGpuTemp && !hasDgpu) {
         $('stLiveGpu').textContent = 'No Sensor';
@@ -1678,9 +1681,11 @@
         $('stLiveGpu').textContent = `${toDispTemp(c.gpuTempC).toFixed(1)} / ${toDispTemp(pGpu).toFixed(1)} ${tempSym()}`;
       }
       const dLoad = c.discreteGpuLoadPct ?? c.gpuLoadPct ?? 0;
-      $('stLiveGpuPwr').textContent = isGpuD3
-        ? `RTD3 Suspended · 0W`
-        : `${dLoad.toFixed(0)}% · ${c.gpuPowerW.toFixed(0)}/${(c.gpuPowerLimitW || id?.gpuMaxPowerW || 60).toFixed(0)}W · ${c.gpuClockMhz.toFixed(0)}MHz`;
+      $('stLiveGpuPwr').textContent = (isGpuD3 && id?.hasHybridDualGpu)
+        ? `3D ${(c.integratedGpu3DPct ?? 0).toFixed(0)}% · Vid ${(c.integratedGpuVideoPct ?? 0).toFixed(0)}% · dGPU 0W`
+        : isGpuD3
+          ? `RTD3 Suspended · 0W`
+          : `${dLoad.toFixed(0)}% · ${c.gpuPowerW.toFixed(0)}/${(c.gpuPowerLimitW || id?.gpuMaxPowerW || 60).toFixed(0)}W · ${c.gpuClockMhz.toFixed(0)}MHz`;
       if ($('stLiveIgpuRam')) {
         const gflTxt = gflops > 0 ? `${gflops >= 1000 ? (gflops / 1000).toFixed(2) + ' TFLOPS' : gflops.toFixed(0) + ' GFLOPS'}` : `RAM ${c.ramLoadPct.toFixed(0)}%`;
         const iTxt = id?.hasHybridDualGpu
@@ -1942,16 +1947,29 @@
       const isD3Sleep = c.gpuPState === 'D3 Sleep';
       if (isD3Sleep) {
         if ($('ovGpuTempBarWrap')) $('ovGpuTempBarWrap').classList.add('hidden');
-        $('ovGpuTemp').textContent = 'D3';
-        if ($('ovGpuTempUnit')) $('ovGpuTempUnit').textContent = '';
-        $('ovGpuLoad').textContent = 'SLEEP';
-        $('ovGpuLoad').style.color = '#38bdf8';
-        $('ovGpuClock').textContent = 'RTD3 Off';
-        $('ovGpuPower').textContent = '0.0W (Sleep)';
-        gpuArc.setAttribute('stroke-dasharray', '12 360');
-        gpuArc.setAttribute('stroke', '#38bdf8');
-        gpuBadge.textContent = 'SLEEPING';
-        gpuBadge.className = 'status-badge info';
+        if (hasDualGpu) {
+          $('ovGpuTemp').textContent = `${iGpuLoad.toFixed(0)}`;
+          if ($('ovGpuTempUnit')) $('ovGpuTempUnit').textContent = '%';
+          $('ovGpuLoad').textContent = 'iGPU';
+          $('ovGpuLoad').style.color = iGpuLoad >= 92 ? '#f43f5e' : iGpuLoad >= 78 ? '#f59e0b' : '#38bdf8';
+          $('ovGpuClock').textContent = `3D ${(c.integratedGpu3DPct ?? 0).toFixed(0)}% · Vid ${(c.integratedGpuVideoPct ?? 0).toFixed(0)}%`;
+          $('ovGpuPower').textContent = 'dGPU 0W (RTD3)';
+          gpuArc.setAttribute('stroke-dasharray', `${((Math.max(4, iGpuLoad) / 100.0) * hexPerim).toFixed(1)} 360`);
+          gpuArc.setAttribute('stroke', iGpuLoad >= 92 ? '#f59e0b' : '#38bdf8');
+          gpuBadge.textContent = 'iGPU ACTIVE';
+          gpuBadge.className = 'status-badge info';
+        } else {
+          $('ovGpuTemp').textContent = 'D3';
+          if ($('ovGpuTempUnit')) $('ovGpuTempUnit').textContent = '';
+          $('ovGpuLoad').textContent = 'SLEEP';
+          $('ovGpuLoad').style.color = '#38bdf8';
+          $('ovGpuClock').textContent = 'RTD3 Off';
+          $('ovGpuPower').textContent = '0.0W (Sleep)';
+          gpuArc.setAttribute('stroke-dasharray', '12 360');
+          gpuArc.setAttribute('stroke', '#38bdf8');
+          gpuBadge.textContent = 'SLEEPING';
+          gpuBadge.className = 'status-badge info';
+        }
       } else if (hasGpuTemp) {
         if ($('ovGpuTempBarWrap')) $('ovGpuTempBarWrap').classList.remove('hidden');
         $('ovGpuTemp').textContent = toDispTemp(c.gpuTempC).toFixed(1);
@@ -2023,14 +2041,23 @@
         $('ovGpuBar').className = 'therm-bar-fill gpu-fill';
         gpuArc.setAttribute('stroke', '#10b981');
       }
-      const gpuMinMax = (hasGpuTemp && !isD3Sleep && isFinite(state.sessionGpuMin))
-        ? ` • Min ${toDispTemp(state.sessionGpuMin).toFixed(0)}° / Max ${toDispTemp(state.sessionGpuMax).toFixed(0)}°`
-        : '';
       const vramTxt = c.gpuVramTotalMb > 0 ? `VRAM ${c.gpuVramUsedMb.toFixed(0)}/${c.gpuVramTotalMb.toFixed(0)} MB` : 'WDDM GPU';
-      const limTxt = hasGpuTemp && id?.gpuThermalLimitC > 0 ? ` • Limit ${toDispTemp(id.gpuThermalLimitC).toFixed(0)}${tempSym()}` : '';
-      $('ovGpuVram').textContent = `${vramTxt}${limTxt}${gpuMinMax}`;
-      $('ovGpuPstate').textContent = c.gpuPState || 'P0';
-      $('ovGpuPstate').title = `P-State ${c.gpuPState}`;
+      if (isD3Sleep && hasDualGpu) {
+        const lastDgpuTxt = isFinite(state.sessionGpuMax)
+          ? ` • Last dGPU ${toDispTemp(state.sessionGpuMin).toFixed(0)}°/${toDispTemp(state.sessionGpuMax).toFixed(0)}°`
+          : '';
+        $('ovGpuVram').textContent = `${vramTxt} (Sleep)${lastDgpuTxt}`;
+        $('ovGpuPstate').textContent = 'iGPU Active';
+        $('ovGpuPstate').title = 'dGPU in RTD3 D3 Sleep (0W) | iGPU handling display';
+      } else {
+        const gpuMinMax = (hasGpuTemp && !isD3Sleep && isFinite(state.sessionGpuMin))
+          ? ` • Min ${toDispTemp(state.sessionGpuMin).toFixed(0)}° / Max ${toDispTemp(state.sessionGpuMax).toFixed(0)}°`
+          : '';
+        const limTxt = hasGpuTemp && id?.gpuThermalLimitC > 0 ? ` • Limit ${toDispTemp(id.gpuThermalLimitC).toFixed(0)}${tempSym()}` : '';
+        $('ovGpuVram').textContent = `${vramTxt}${limTxt}${gpuMinMax}`;
+        $('ovGpuPstate').textContent = c.gpuPState || 'P0';
+        $('ovGpuPstate').title = `P-State ${c.gpuPState}`;
+      }
     }
 
     // Module 3: Cooling Turbines (0 / 1 / 2+ fans or BIOS-Managed Fallback)
@@ -2654,7 +2681,7 @@
         $('driftCpuBar').className = dr.recentOverallCpuC >= 88 ? 'therm-bar-fill hot' : dr.recentOverallCpuC >= 80 ? 'therm-bar-fill warm' : 'therm-bar-fill cpu-cool';
       }
       if ($('driftGpuBar')) $('driftGpuBar').style.width = `${Math.min(100, Math.max(8, dr.recentOverallGpuC))}%`;
-      if ($('driftCwBar')) $('driftCwBar').style.width = `${Math.min(100, Math.max(4, (dr.recentCPerWatt || 0) * 28))}%`;
+      if ($('driftCwBar')) $('driftCwBar').style.width = `${Math.min(100, Math.max(4, (dr.recentCPerWatt || 0) * 38))}%`;
     } else {
       $('driftCpuVals').textContent = `-- → -- ${tempSym()}`;
       $('driftGpuVals').textContent = `-- → -- ${tempSym()}`;
@@ -2836,7 +2863,7 @@
         ? { name: 'Average GPU Temperature', va: a.avgGpuC > 1 ? toDispTemp(a.avgGpuC) : null, vb: b.avgGpuC > 1 ? toDispTemp(b.avgGpuC) : null, u: sym, dec: 1, lowerBetter: true }
         : { name: 'Average GPU Temperature', va: null, vb: null, u: sym, dec: 1, lowerBetter: true },
       { name: 'Sustained CPU Clock Speed', va: a.avgClockGhz, vb: b.avgClockGhz, u: 'GHz', dec: 2, lowerBetter: false },
-      { name: 'Thermal Resistance', va: a.avgCpuCPerWatt || 0, vb: b.avgCpuCPerWatt || 0, u: '°C/W', dec: 2, lowerBetter: true },
+      { name: 'Thermal Resistance', va: a.avgCpuCPerWatt > 0 ? a.avgCpuCPerWatt : null, vb: b.avgCpuCPerWatt > 0 ? b.avgCpuCPerWatt : null, u: '°C/W', dec: 2, lowerBetter: true },
       { name: 'Average Fan Speed', va: a.avgFanRpm || 0, vb: b.avgFanRpm || 0, u: 'RPM', dec: 0, lowerBetter: true },
       { name: `Time ≥ ${toDispTemp(85).toFixed(0)}${sym} Hot`, va: a.Over85Pct ?? a.over85Pct ?? 0, vb: b.Over85Pct ?? b.over85Pct ?? 0, u: '%', dec: 1, lowerBetter: true },
       { name: 'Average Combined Power', va: a.avgCpuPowerW + a.avgGpuPowerW, vb: b.avgCpuPowerW + b.avgGpuPowerW, u: 'W', dec: 1, lowerBetter: null }
