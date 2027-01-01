@@ -18,11 +18,11 @@
 
   <ItemGroup>
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
-    <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="9.0.2" />
-    <PackageReference Include="System.Management" Version="10.0.2" />
-    <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
-    <PackageReference Include="Vortice.D3DCompiler" Version="3.6.2" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
+    <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="11.0.1" />
+    <PackageReference Include="System.Management" Version="11.0.1" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
+    <PackageReference Include="Vortice.D3DCompiler" Version="3.9.0" />
   </ItemGroup>
 
   <ItemGroup>
